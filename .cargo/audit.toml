@@ -8,7 +8,9 @@ ignore = [
   # Present ONLY transitively (arti-client -> tor-key-forge -> ssh-key-fork-arti -> rsa), pulled
   # because arti's SSH-key keystore format *supports* RSA keys. Night Drop uses ed25519/x25519
   # exclusively and never generates or decrypts an RSA key, so the vulnerable code path is never
-  # reached. No fixed upstream version exists. Re-evaluate if we ever handle RSA material.
+  # reached. rsa 0.10.0 has the fix, but arti (through 0.49) requires rsa ^0.9.10, so it cannot move
+  # yet; GitHub's Dependabot alert #3 is dismissed as not-used for the same reason (2026-12-15).
+  # Drop this, and reopen that alert, once arti allows rsa 0.10. Re-evaluate if we ever handle RSA material.
   "RUSTSEC-2023-0071",
   # RUSTSEC-2025-0141 — bincode is unmaintained (not a vulnerability). It is in Cargo.lock only as an
   # optional dependency of typed-index-collections (via arti) whose feature is off: `cargo tree -i
