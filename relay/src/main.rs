@@ -428,23 +428,24 @@ async fn serve_stream(stream: DataStream, core: Arc<RelayCore>) -> anyhow::Resul
                     .min(REQ_BURST);
                 last_refill = now;
                 if tokens < 1.0 {
-                    let _ = write
-                        .write_all(RelayCore::error_line("rate limit exceeded").as_bytes())
-                        .await;
-                    let _ = write.flush().await;
+                    let _ =
+                        send_line(&mut write, &RelayCore::error_line("rate limit exceeded")).await;
                     stats::STATS.rate_limited.fetch_add(1, Ordering::Relaxed);
                     break; // close the connection; a fresh one over Tor is costly for the flooder
                 }
                 tokens -= 1.0;
-                write.write_all(core.handle_line(line).as_bytes()).await?;
-                write.flush().await?;
+                match send_line(&mut write, &core.handle_line(line)).await {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                        stats::STATS.timed_out.fetch_add(1, Ordering::Relaxed);
+                        break; // not reading its response: free the slot (see `write_paced`)
+                    }
+                    Err(e) => return Err(e.into()),
+                }
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::InvalidData => {
                 stats::STATS.line_too_long.fetch_add(1, Ordering::Relaxed);
-                let _ = write
-                    .write_all(RelayCore::error_line("line too long").as_bytes())
-                    .await;
-                let _ = write.flush().await;
+                let _ = send_line(&mut write, &RelayCore::error_line("line too long")).await;
                 break;
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut => {
@@ -455,10 +456,7 @@ async fn serve_stream(stream: DataStream, core: Arc<RelayCore>) -> anyhow::Resul
                 // The in-flight line budget (`MAX_LINE_BYTES_IN_FLIGHT`): tell the client, who
                 // retries, rather than dropping the stream without a word.
                 stats::STATS.line_busy.fetch_add(1, Ordering::Relaxed);
-                let _ = write
-                    .write_all(RelayCore::error_line("relay busy").as_bytes())
-                    .await;
-                let _ = write.flush().await;
+                let _ = send_line(&mut write, &RelayCore::error_line("relay busy")).await;
                 break;
             }
             Err(e) => return Err(e.into()),
@@ -801,6 +799,51 @@ fn busy() -> std::io::Error {
         std::io::ErrorKind::OutOfMemory,
         "relay busy: too many large requests at once",
     )
+}
+
+/// Write one response line under the same pacing as request lines ([`write_paced`]).
+async fn send_line<W>(write: &mut W, line: &str) -> std::io::Result<()>
+where
+    W: futures::io::AsyncWrite + Unpin,
+{
+    write_paced(write, line.as_bytes(), LINE_IDLE, LINE_GRACE, MIN_LINE_RATE).await
+}
+
+/// Write `bytes` and flush, giving up with `TimedOut` when the peer accepts nothing for `idle`, or
+/// past `grace` averages under `min_rate` bytes a second. Tor's flow control stalls a write to a
+/// client that stops reading, so without this a client that posts a blob, takes it and never reads
+/// the reply holds a [`MAX_CONCURRENT_STREAMS`] slot, and the reply's memory, for as long as its
+/// circuit lives. The limits are the request side's, so any client that could send a line in
+/// time can also receive one.
+async fn write_paced<W>(
+    write: &mut W,
+    bytes: &[u8],
+    idle: Duration,
+    grace: Duration,
+    min_rate: u64,
+) -> std::io::Result<()>
+where
+    W: futures::io::AsyncWrite + Unpin,
+{
+    let timed_out = |what| std::io::Error::new(std::io::ErrorKind::TimedOut, what);
+    let started = Instant::now();
+    let mut sent = 0usize;
+    while sent < bytes.len() {
+        let elapsed = started.elapsed();
+        if elapsed > grace && (sent as f64) < min_rate as f64 * elapsed.as_secs_f64() {
+            return Err(timed_out("response read too slowly"));
+        }
+        let n = tokio::time::timeout(idle, write.write(&bytes[sent..]))
+            .await
+            .map_err(|_| timed_out("response not being read"))??;
+        if n == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        sent += n;
+    }
+    tokio::time::timeout(idle, write.flush())
+        .await
+        .map_err(|_| timed_out("response not being read"))?
 }
 
 /// `gen-directory-key`: mint a fresh directory-signing keypair. Prints the secret private key (to
@@ -1247,6 +1290,95 @@ mod tests {
             next: None,
             cur: Vec::new(),
         }
+    }
+
+    /// A peer reading our response: takes at most `per_gap` bytes every `gap`, and after `limit`
+    /// bytes takes nothing more (pending forever, as a stalled Tor stream is).
+    struct Reader {
+        per_gap: usize,
+        gap: Duration,
+        limit: usize,
+        got: Vec<u8>,
+        next: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    }
+
+    impl futures::io::AsyncWrite for Reader {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            use std::future::Future as _;
+            let this = self.get_mut();
+            if this.got.len() >= this.limit {
+                return std::task::Poll::Pending;
+            }
+            let gap = this.gap;
+            let sleep = this
+                .next
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep(gap)));
+            if sleep.as_mut().poll(cx).is_pending() {
+                return std::task::Poll::Pending;
+            }
+            this.next = None;
+            let n = buf.len().min(this.per_gap).min(this.limit - this.got.len());
+            this.got.extend_from_slice(&buf[..n]);
+            std::task::Poll::Ready(Ok(n))
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_close(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    fn reader(per_gap: usize, gap_ms: u64, limit: usize) -> Reader {
+        Reader {
+            per_gap,
+            gap: Duration::from_millis(gap_ms),
+            limit,
+            got: Vec::new(),
+            next: None,
+        }
+    }
+
+    #[test]
+    fn a_response_nobody_reads_frees_the_slot_and_one_being_read_is_sent_whole() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let (idle, grace) = (Duration::from_millis(300), Duration::from_millis(500));
+        let reply = vec![b'x'; 10_000];
+        rt.block_on(async {
+            // A client reading at its own pace gets every byte.
+            let mut ok = reader(4096, 10, usize::MAX);
+            write_paced(&mut ok, &reply, idle, grace, 10).await.unwrap();
+            assert_eq!(ok.got, reply);
+            // One that took part of the reply and stopped reading is cut after `idle`.
+            let mut stalled = reader(4096, 10, 5000);
+            let e = write_paced(&mut stalled, &reply, idle, grace, 10)
+                .await
+                .unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+            // A byte every 200 ms never goes idle, but falls under 10 B/s past the grace.
+            let mut slow = reader(1, 200, usize::MAX);
+            let e = write_paced(&mut slow, &reply, idle, grace, 10)
+                .await
+                .unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+            assert!(
+                slow.got.len() < 10,
+                "cut near the grace, not after the whole reply"
+            );
+        });
     }
 
     #[test]
