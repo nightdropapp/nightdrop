@@ -82,7 +82,7 @@ These define the product. Do not violate them, and flag any change that would:
 | App framework | **Flutter (Dart)** | One codebase for all 6 targets; lightest for a solo maintainer; UI has no web renderer (no XSS surface). |
 | Security core | **Rust**, called from Dart via FFI | All key-handling, ratchet, transport, and storage crypto live here. Memory-safe; audited once; identical on every platform. |
 | Anonymity transport | **Tor via `arti`** (Rust Tor), embedded as a library | Works on iOS without a separate daemon; no system Tor dependency. Wrapped behind a pluggable `Transport` interface. |
-| E2E protocol | **Signal Double Ratchet** via `vodozemac` | Audited, forward secrecy + post-compromise security; ideal for 1:1. X3DH-style initial agreement. |
+| E2E protocol | **Signal Double Ratchet** via `vodozemac` | Audited, forward secrecy + post-compromise security; ideal for 1:1. X3DH-style initial agreement, made **hybrid post-quantum** by folding an ML-KEM-768 secret into the root key when the bundle carries an ML-KEM key (`docs/design/post-quantum.md`). |
 | Stranger authorization | **PAKE (e.g. SPAKE2)** for short codes | Shared "bouncer" secret is proven, never transmitted; also defeats MITM. |
 | Local storage | Encrypted local DB (key in OS keystore) | At-rest protection of message history and identity keys. |
 | Donations | Monero, shielded Zcash, Bitcoin silent payments | No custody, just published addresses; Bitcoin for reach, stated as less private. |
@@ -102,7 +102,7 @@ night-drop/
 │   ├── api.rs           # the FFI surface (flutter_rust_bridge)
 │   ├── node.rs, node/   # the protocol engine: pairing, messaging, mailboxes, backup
 │   ├── identity/        # keypair generation, anonymous identity
-│   ├── crypto/          # vodozemac wrapper: X3DH + Double Ratchet
+│   ├── crypto/          # vodozemac wrapper: hybrid X3DH + ML-KEM start, Double Ratchet
 │   ├── pake/, pqkem.rs  # SPAKE2 bouncer for short codes; ML-KEM hybrid
 │   ├── wire/            # versioned, padded frames
 │   ├── transport/       # pluggable Transport trait; arti (Tor), LAN, client auth
@@ -167,6 +167,12 @@ support, relays), until the user taps **Accept**; Decline leaves it nothing.
 - From 0.2 it also carries the inviter's single-use **pairing pass** (`ck=`, above). It does
   not carry the inviter's relay set: the joiner holds its messages until the inviter's first
   `RelaySet`, which goes out on Accept.
+- Every bundle also names a one-time **ML-KEM-768** key: the short-code answer carries it (`pq=`),
+  while the QR and shared link carry only its SHA-256 (`pqh=`, to keep the QR small), and the joiner
+  fetches the key from the inviter over Tor (`PqKeyRequest` → `PqKey`) and checks it before joining.
+  The joiner's `Hello` carries the ciphertext, and the session's root key comes from both the X25519
+  handshake and the ML-KEM secret (`docs/design/post-quantum.md` §4.1). A bundle without it, from an
+  older build, starts a classical session, and both chats say so.
 
 ### 5b. Short code — rendezvous mailbox + PAKE "bouncer"
 The short code resolves to the peer via a **minimal, untrusted rendezvous mailbox**

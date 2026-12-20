@@ -11,8 +11,10 @@
 //! never *weakens* today's classical guarantee. The symmetric Double Ratchet already has a strong
 //! quantum margin and is untouched.
 //!
-//! The QR pairing path is deliberately *not* wrapped: a QR code is scanned optically, in person — it
-//! never crosses the network, so there is nothing to harvest.
+//! The same primitive also starts every session from a hybrid secret: each published one-time key
+//! carries a one-time ML-KEM key ([`public_from_seed`]), and `crypto::` folds the encapsulated secret
+//! into the session's root key alongside Olm's triple Diffie-Hellman (`docs/design/post-quantum.md`,
+//! Option B). That covers the QR and shared-link paths too, which this payload seal does not.
 
 use ml_kem::array::Array;
 use ml_kem::kem::{Encapsulate, Kem, KeyExport, TryDecapsulate};
@@ -65,14 +67,43 @@ pub fn encapsulate(peer_public: &[u8]) -> Result<(Vec<u8>, [u8; 32])> {
 impl KemKeypair {
     /// Joiner side: recover the shared secret the inviter encapsulated to us.
     pub fn decapsulate(&self, ciphertext: &[u8]) -> Result<[u8; 32]> {
-        let ct: Ciphertext<MlKem768> = Array::try_from(ciphertext)
-            .map_err(|_| anyhow::anyhow!("bad ML-KEM ciphertext length"))?;
-        let ss = self
-            .decap
-            .try_decapsulate(&ct)
-            .map_err(|_| anyhow::anyhow!("ML-KEM decapsulation failed"))?;
-        Ok(ss_bytes(ss))
+        decapsulate_with(&self.decap, ciphertext)
     }
+}
+
+fn decapsulate_with(decap: &DecapKey, ciphertext: &[u8]) -> Result<[u8; 32]> {
+    let ct: Ciphertext<MlKem768> =
+        Array::try_from(ciphertext).map_err(|_| anyhow::anyhow!("bad ML-KEM ciphertext length"))?;
+    let ss = decap
+        .try_decapsulate(&ct)
+        .map_err(|_| anyhow::anyhow!("ML-KEM decapsulation failed"))?;
+    Ok(ss_bytes(ss))
+}
+
+/// The ML-KEM-768 public key (base64url) for a 64-byte FIPS 203 seed — what a pre-key bundle
+/// advertises beside its one-time key. Only the seed is stored; the key is rebuilt from it.
+pub fn public_from_seed(seed: &[u8; 64]) -> String {
+    use base64::Engine as _;
+    let decap = DecapKey::from_seed(Array::from(*seed));
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(decap.encapsulation_key().to_bytes().as_slice())
+}
+
+/// The commitment a QR invite carries in place of its ML-KEM key (`pqh=`,
+/// `docs/design/post-quantum.md` §4.3): base64url SHA-256 of the key's bytes, so the 1,184-byte
+/// key itself can be fetched from the inviter and checked. `None` for anything that is not a
+/// base64url ML-KEM-768 public key.
+pub fn key_hash(public_b64url: &str) -> Option<String> {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let public = b64.decode(public_b64url).ok()?;
+    (public.len() == KEM_PUBLIC_LEN).then(|| b64.encode(Sha256::digest(&public)))
+}
+
+/// Recover the shared secret encapsulated to the key behind `seed`.
+pub fn decapsulate_with_seed(seed: &[u8; 64], ciphertext: &[u8]) -> Result<[u8; 32]> {
+    decapsulate_with(&DecapKey::from_seed(Array::from(*seed)), ciphertext)
 }
 
 /// Combine the classical PAKE secret with the ML-KEM shared secret into the 32-byte payload-seal
@@ -126,6 +157,36 @@ mod tests {
         assert_eq!(base, hybrid_seal_key(b"pake-secret", &ss));
         assert_ne!(base, hybrid_seal_key(b"pake-secret2", &ss));
         assert_ne!(base, hybrid_seal_key(b"pake-secret", &[8u8; 32]));
+    }
+
+    #[test]
+    fn a_seeded_key_round_trips() {
+        use base64::Engine as _;
+        let seed = [9u8; 64];
+        let public = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(public_from_seed(&seed))
+            .unwrap();
+        assert_eq!(public.len(), KEM_PUBLIC_LEN);
+        assert_eq!(
+            public_from_seed(&seed),
+            public_from_seed(&seed),
+            "deterministic"
+        );
+        let (ct, ss) = encapsulate(&public).unwrap();
+        assert_eq!(decapsulate_with_seed(&seed, &ct).unwrap(), ss);
+        assert_ne!(decapsulate_with_seed(&[8u8; 64], &ct).unwrap(), ss);
+        assert!(decapsulate_with_seed(&seed, &ct[1..]).is_err());
+    }
+
+    #[test]
+    fn a_key_hash_names_one_key_and_refuses_anything_else() {
+        let (a, b) = (public_from_seed(&[1u8; 64]), public_from_seed(&[2u8; 64]));
+        let h = key_hash(&a).unwrap();
+        assert_eq!(h.len(), 43, "32 bytes, base64url");
+        assert_eq!(key_hash(&a).unwrap(), h);
+        assert_ne!(key_hash(&b).unwrap(), h);
+        assert_eq!(key_hash(&a[..a.len() - 4]), None, "wrong length");
+        assert_eq!(key_hash("not base64!"), None);
     }
 
     #[test]

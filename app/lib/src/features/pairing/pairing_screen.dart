@@ -93,7 +93,8 @@ class _InviteTabState extends State<_InviteTab> {
             // larger render gives the scanning phone more pixels-per-module to lock onto.
             child: QrImageView(
               data: qrData,
-              size: 280,
+              // As wide as the screen allows (less the paddings): a version-31 hybrid invite.
+              size: (MediaQuery.sizeOf(context).width - 72).clamp(200.0, 480.0),
               semanticsLabel: 'Night Drop pairing QR code',
             ),
           ),

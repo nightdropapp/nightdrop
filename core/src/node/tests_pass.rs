@@ -156,12 +156,7 @@ impl Drop for Setup {
 /// The QR payload `inviter` would show, as `create_invite` builds it.
 fn qr(inviter: &mut Node) -> String {
     let bundle = inviter.publish_bundle();
-    let mut payload = format!(
-        "nightdrop://pair?addr={}&ik={}&otk={}",
-        inviter.address(),
-        bundle.identity_key,
-        bundle.one_time_key
-    );
+    let mut payload = crate::api::pair_link(&inviter.address(), &bundle);
     if let Some(ck) = inviter.issue_pass(&bundle.one_time_key) {
         payload.push_str(&format!("&ck={ck}"));
     }
@@ -342,4 +337,102 @@ fn a_short_code_response_carries_a_pass_too() {
         .unwrap();
     let payload = alice.pending_invites[0].payload.clone();
     assert!(crate::api::parse_invite_extras(&payload).pass.is_some());
+}
+
+/// Alice and Bob paired by QR and accepted, both onions restricted.
+fn paired(s: &Setup) -> (Node, Node) {
+    let mut alice = s.node("alice", true);
+    let mut bob = s.node("bob", true);
+    join(&mut bob, &qr(&mut alice));
+    alice.pump().unwrap();
+    let bob_id = bob.identity_key();
+    alice.authorize(&bob_id, true).unwrap();
+    bob.pump().unwrap();
+    alice.pump().unwrap();
+    bob.pump().unwrap();
+    (alice, bob)
+}
+
+fn reaches(from: &mut Node, to: &mut Node, text: &str) -> bool {
+    let (to_id, from_id) = (to.identity_key(), from.identity_key());
+    let _ = from.send(&to_id, text);
+    let _ = to.pump();
+    to.messages(&from_id).iter().any(|m| m.text == text)
+}
+
+/// A QR join that goes no further than the key request (lost, or forged) must not cost the contact
+/// it names their access to our onion, nor us ours to theirs.
+#[test]
+fn an_unfinished_qr_join_leaves_an_existing_contact_alone() {
+    let s = Setup::new("rejoin");
+    let (mut alice, mut bob) = paired(&s);
+    assert!(reaches(&mut alice, &mut bob, "before"));
+    let bundle = alice.publish_bundle();
+    let _ = bob.pq_key_request("alice", &bundle, Some(&[9u8; 32]), "hash");
+    assert!(reaches(&mut alice, &mut bob, "they still reach us"));
+    bob.cancel_pq_key_request(&bundle.one_time_key);
+    assert!(reaches(&mut bob, &mut alice, "we still reach them"));
+    // Deleting the chat takes every slot with it.
+    let alice_id = alice.identity_key();
+    bob.delete_chat(&alice_id).unwrap();
+    assert_eq!(s.auth_files("bob"), 0);
+}
+
+/// Someone holding an invite cannot swap the key we use for another contact's onion.
+#[test]
+fn an_invite_or_key_request_naming_a_contacts_onion_keeps_our_key_for_it() {
+    let s = Setup::new("hijack");
+    let (mut alice, mut bob) = paired(&s);
+    let bundle = alice.publish_bundle();
+    let junk = crate::node::encode_secret(&[9u8; 32]);
+    alice.answer_pq_key_request("mallory", "bob", &bundle.one_time_key, Some(&junk));
+    assert!(reaches(&mut alice, &mut bob, "after a hostile request"));
+    let mut mallory = s.node("mallory", false);
+    let forged = mallory.publish_bundle();
+    let _ = bob.pq_key_request("alice", &forged, Some(&[9u8; 32]), "hash");
+    assert!(reaches(&mut bob, &mut alice, "after a forged QR"));
+}
+
+/// A contact last seen on 0.1 who has since updated shows a new QR: the request must go out.
+#[test]
+fn a_key_request_is_not_held_for_an_outdated_contact() {
+    let s = Setup::new("outdated");
+    let (mut alice, mut bob) = paired(&s);
+    let alice_id = alice.identity_key();
+    bob.note_legacy_frame(&alice_id);
+    let bundle = alice.publish_bundle();
+    let hash = crate::pqkem::key_hash(bundle.pq_key.as_ref().unwrap()).unwrap();
+    let request = bob.pq_key_request("alice", &bundle, None, &hash);
+    bob.send_pq_key_request("alice", &alice_id, &request)
+        .unwrap();
+    alice.pump().unwrap();
+    bob.pump().unwrap();
+    assert_eq!(bob.take_pq_key(&bundle.one_time_key), bundle.pq_key);
+}
+
+/// A junk answer that arrives first must not end the join.
+#[test]
+fn a_wrong_key_does_not_displace_the_right_one() {
+    let s = Setup::new("junk");
+    let mut alice = s.node("alice", false);
+    let mut bob = s.node("bob", false);
+    let bundle = alice.publish_bundle();
+    let pq = bundle.pq_key.clone().unwrap();
+    let hash = crate::pqkem::key_hash(&pq).unwrap();
+    let _ = bob.pq_key_request("alice", &bundle, None, &hash);
+    let otk = &bundle.one_time_key;
+    bob.receive_pq_key(otk, "junk".into());
+    assert_eq!(bob.take_pq_key(otk), None);
+    assert!(bob.pq_key_mismatched(otk));
+    bob.receive_pq_key(otk, pq.clone());
+    assert_eq!(bob.take_pq_key(otk), Some(pq));
+}
+
+#[test]
+fn a_pq_seed_is_not_printed() {
+    let seed = crate::storage::PersistedPqPrekey {
+        one_time_key: "otk".into(),
+        seed: "VERYSECRETSEED".into(),
+    };
+    assert!(!format!("{seed:?}").contains("VERYSECRETSEED"));
 }

@@ -76,9 +76,20 @@ pub fn authorize(dir: &Path, contact_id: &str, key: &str) -> Result<()> {
     Ok(())
 }
 
-/// Revoke a contact (chat deleted / logout): remove their `.auth` file so arti stops publishing our
-/// descriptor to them. A missing file is success (idempotent).
+/// The second key slot for a contact, holding the reply pass of a re-pair under way. Their own key
+/// stays where it is: nothing about a re-pair is verified yet, and it may never finish.
+pub fn reply_slot(contact_id: &str) -> String {
+    format!("{contact_id}#reply")
+}
+
+/// Revoke a contact (chat deleted / logout): remove their `.auth` files so arti stops publishing
+/// our descriptor to them. A missing file is success (idempotent).
 pub fn revoke(dir: &Path, contact_id: &str) -> Result<()> {
+    remove(dir, &reply_slot(contact_id))?;
+    remove(dir, contact_id)
+}
+
+fn remove(dir: &Path, contact_id: &str) -> Result<()> {
     match std::fs::remove_file(key_path(dir, contact_id)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

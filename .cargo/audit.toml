@@ -37,4 +37,12 @@ ignore = [
   # that reaches arti, a bridge line, goes through a parser that does not use humantime. Replacing
   # it is arti's call. Reviewed 2026-11-17 (advisory published that day). Re-check whenever arti is bumped.
   "RUSTSEC-2026-0542",
+  # RUSTSEC-2026-0620 — curve25519-dalek wrong scalar multiplication in its AVX-512 backend. 5.x is
+  # fixed (5.1.0 here, via vodozemac 0.12). 4.1.3 remains, through ed25519-dalek 2.2 and spake2 0.4
+  # (0.4.0 is spake2's newest release, so it cannot move yet). 4.1.3 selects the AVX-512 backend only
+  # when compiled with nightly (`build.rs` sets `cfg(nightly)`; read in its source and in the
+  # advisory's version table); every shipped build uses stable 1.96.0 (rust-toolchain.toml, F-Droid
+  # recipe). The nightly fuzz job builds only fuzz targets. Reviewed 2026-12-05. Drop this once
+  # spake2 and ed25519-dalek move to curve25519-dalek >= 5.1.
+  "RUSTSEC-2026-0620",
 ]

@@ -10,8 +10,9 @@ exclude = ["third_party/rdrand", "third_party/tor-hsservice", "third_party/tor-d
 edition = "2021"
 license = "AGPL-3.0-or-later"
 # Bumped 1.75 -> 1.85 for the hybrid PQ pairing (§4.1): the vetted `ml-kem` (FIPS 203) crate
-# requires 1.85. Then 1.85 -> 1.92 for arti 0.47 (its MSRV); F-Droid builds with 1.96.
-rust-version = "1.92"
+# requires 1.85. Then 1.85 -> 1.92 for arti 0.47 (its MSRV); then 1.92 -> 1.96 for vodozemac 0.12
+# (its MSRV, the hybrid post-quantum session start). F-Droid and rust-toolchain.toml use 1.96.0.
+rust-version = "1.96"
 
 # Build the security-critical core with overflow checks even in release.
 [profile.release]

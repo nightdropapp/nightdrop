@@ -204,11 +204,7 @@ fn derive(passphrase: &str, salt: &[u8], m: u32, t: u32, p: u32) -> Result<Store
     let params = argon2::Params::new(m, t, p, Some(32))
         .map_err(|e| anyhow::anyhow!("bad argon2 parameters: {e}"))?;
     let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
-    let mut key = [0u8; 32];
-    argon
-        .hash_password_into(passphrase.as_bytes(), salt, &mut key)
-        .map_err(|e| anyhow::anyhow!("key derivation failed: {e}"))?;
-    Ok(key)
+    super::argon2_key(&argon, passphrase, salt)
 }
 
 fn path(dir: &str) -> std::path::PathBuf {
@@ -460,6 +456,17 @@ pub fn destroy(dir: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// Pins the lock's key derivation to what 0.2.3 derived (computed from `main`): a change here
+    /// would lock every user out of a passphrase-locked store.
+    #[test]
+    fn derive_is_unchanged() {
+        let k = super::derive("correct horse", b"sixteen byte salt", 64, 2, 2).unwrap();
+        assert_eq!(
+            k.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "3bfd16c3c686a162eebbdfe860df674e97dce1003a6fd205c70ed358d9732024"
+        );
+    }
+
     #[test]
     fn wrong_attempts_are_throttled_across_restarts_and_cleared_by_success() {
         // Wrong attempts are throttled across restarts.

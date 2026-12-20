@@ -18,7 +18,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
 
 [dependencies]
 anyhow = "1"
-vodozemac = { version = "0.11.2", features = ["experimental-session-config"] } # Olm/Megolm: X3DH + Double Ratchet (crypto/, identity/)
+vodozemac = { version = "0.12.0", features = ["experimental-session-config", "low-level-api"] } # Olm/Megolm: X3DH + Double Ratchet (crypto/, identity/)
 spake2 = "0.4"      # PAKE bouncer for short codes (pake/)
 rand = "0.8"        # slot/secret-word generation (identity/)
 zeroize = "1"       # wipe key material / backup passwords from RAM
@@ -26,10 +26,10 @@ base64 = "0.22"     # compact identity ids / wire encoding
 serde = { version = "1", features = ["derive"] } # wire/storage (de)serialization
 serde_json = "1"    # wire & at-rest encoding
 chacha20poly1305 = "0.10" # at-rest AEAD for the local store (storage/)
-argon2 = "0.5"      # password-based key derivation for encrypted backups (§7)
+argon2 = { version = "0.5", features = ["zeroize"] } # password KDF for encrypted backups (§7) and the app lock; zeroize wipes its hashes
 sha2 = "0.10"       # unlinkable relay mailbox handles + relay envelope keys (§6/§11.2)
 socket2 = "0.6"    # nearby beacons: a UDP socket shared by every Night Drop on the device (SO_REUSEADDR)
-ml-kem = { version = "0.3", features = ["getrandom"] } # ML-KEM-768 (FIPS 203): hybrid PQ pairing (§4.1)
+ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] } # ML-KEM-768 (FIPS 203): hybrid PQ pairing (§4.1)
 hkdf = "0.12"       # HKDF-SHA256 hybrid-secret combiner for the PQ pairing key (§4.1)
 ed25519-dalek = { version = "2", features = ["rand_core"] } # verify + sign the operator relay directory (§3.1)
 flutter_rust_bridge = "=2.12.0" # Dart <-> Rust bridge (must match the codegen version)

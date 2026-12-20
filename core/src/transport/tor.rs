@@ -920,13 +920,7 @@ impl Transport for TorTransport {
 
     fn insert_client_key(&self, peer_onion: &str, secret: &[u8; 32]) -> Result<()> {
         let hsid = HsId::from_str(peer_onion).context("parse peer onion address")?;
-        let secret = tor_hscrypto::pk::HsClientDescEncSecretKey::from(
-            tor_llcrypto::pk::curve25519::StaticSecret::from(*secret),
-        );
-        self.client
-            .insert_service_discovery_key(KeystoreSelector::Primary, hsid, secret)
-            .context("restore client key for a peer")?;
-        Ok(())
+        replace_client_key(&self.client, hsid, secret)
     }
 
     /// Write a paired contact's client key into our watched authorized-keys directory, so arti
@@ -1190,6 +1184,25 @@ pub fn check_bridge_line(line: &str) -> std::result::Result<(), String> {
     spec.parse::<BridgeConfigBuilder>()
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// Our client key for `hsid`, replacing any held. arti inserts with overwrite=false and refuses a
+/// second key for an onion ("Key already exists"), while every caller means *replace*: the joiner's
+/// own key taking over from the invite's pass on acceptance was silently refused, leaving a revoked
+/// pass in use until a restart reinstalled the saved key (device logs, 2026-12-06).
+fn replace_client_key<R: tor_rtcompat::Runtime>(
+    client: &TorClient<R>,
+    hsid: HsId,
+    secret: &[u8; 32],
+) -> Result<()> {
+    let secret = tor_hscrypto::pk::HsClientDescEncSecretKey::from(
+        tor_llcrypto::pk::curve25519::StaticSecret::from(*secret),
+    );
+    let _ = client.remove_service_discovery_key(KeystoreSelector::Primary, hsid);
+    client
+        .insert_service_discovery_key(KeystoreSelector::Primary, hsid, secret)
+        .context("restore client key for a peer")?;
+    Ok(())
 }
 
 /// Keystore in memory unless this is the one-time migration read. In memory, neither our onion
@@ -1537,6 +1550,39 @@ async fn read_frame<R: AsyncReadExt + Unpin>(
         buf.extend_from_slice(&chunk[..read]);
     }
     Ok(buf)
+}
+
+#[cfg(test)]
+mod client_key_tests {
+    use super::*;
+
+    /// A second key for the same onion replaces the first, on arti's real in-memory keystore.
+    #[test]
+    fn a_client_key_for_an_onion_replaces_the_one_held() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let dir = std::env::temp_dir().join(format!("nd-client-key-{}", std::process::id()));
+        let config = tor_config(Some(dir.to_str().unwrap()), false, None).unwrap();
+        let client = TorClient::with_runtime(PreferredRuntime::current().unwrap())
+            .config(config)
+            .create_unbootstrapped()
+            .unwrap();
+        let hsid = HsId::from([7u8; 32]);
+        let public = |s: [u8; 32]| {
+            tor_llcrypto::pk::curve25519::PublicKey::from(
+                &tor_llcrypto::pk::curve25519::StaticSecret::from(s),
+            )
+        };
+        for secret in [[1u8; 32], [2u8; 32]] {
+            replace_client_key(&client, hsid, &secret).unwrap();
+            let held = client
+                .get_service_discovery_key(hsid)
+                .unwrap()
+                .expect("a key is held");
+            assert_eq!(held.as_bytes(), public(secret).as_bytes());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

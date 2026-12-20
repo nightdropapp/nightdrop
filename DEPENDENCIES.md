@@ -52,16 +52,16 @@ anonymized transport.
 | Dependency | Purpose | Network? |
 |---|---|---|
 | `anyhow` | error handling | none |
-| `vodozemac` 0.11 (`experimental-session-config`, for session version 2) | Olm/Megolm X3DH + Double Ratchet (matrix.org, audited) | none |
+| `vodozemac` 0.12 (`experimental-session-config` for session version 2; `low-level-api` for the hybrid post-quantum session start, `docs/design/post-quantum.md`) | Olm/Megolm X3DH + Double Ratchet (matrix.org, audited) | none |
 | `spake2` 0.4 | PAKE bouncer for short-code pairing | none |
-| `ml-kem` 0.3 | ML-KEM-768 (FIPS 203) hybrid PQ pairing | none |
+| `ml-kem` 0.3 | ML-KEM-768 (FIPS 203): hybrid post-quantum session start and short-code pairing | none |
 | `hkdf`, `sha2`, `chacha20poly1305`, `argon2`, `ed25519-dalek` | RustCrypto primitives (at-rest AEAD, KDF, backup hashing, directory signing) | none |
 | `rand`, `zeroize`, `base64`, `serde`, `serde_json` | RNG, memory wipe, encoding | none |
 | `flutter_rust_bridge` 2.12 | Dart↔Rust FFI | none (in-process) |
-| **`arti-client` + `tor-*` 0.47** (`tor` feature; `tor-hsservice`, `tor-dirmgr` and `rdrand` patched, `third_party/`) | embedded Tor client + onion service | **Tor only** — this *is* the transport; connects to the Tor network and the configured relay/peer onions, never clearnet, never analytics |
+| **`arti-client` + `tor-*` 0.48** (`tor` feature; `tor-hsservice`, `tor-dirmgr` and `rdrand` patched, `third_party/`) | embedded Tor client + onion service | **Tor only** — this *is* the transport; connects to the Tor network and the configured relay/peer onions, never clearnet, never analytics |
 | `rustls` 0.23 (ring) | TLS *inside* Tor circuits | no independent egress |
 | `tokio`, `futures` | async runtime for the Tor stack | none of its own |
-| `libsqlite3-sys` 0.38 (bundled SQLite 3.53) | arti's **local** on-disk state store | none (local file) |
+| `libsqlite3-sys` 0.39 (bundled SQLite 3.54) | arti's **local** on-disk state store | none (local file) |
 | `moat` (this repo; rustls, ring, webpki-roots, serde) | "Get WebTunnel bridges": the Tor Project's bridge distributor over meek | **clearnet, user-initiated only** — the CDN fronts and `bridges.torproject.org`, after consent; see above |
 
 The **relay** (`relay/`) depends on the core plus the same arti stack; it publishes

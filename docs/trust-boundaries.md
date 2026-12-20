@@ -23,7 +23,7 @@ the `relay_handle_line` fuzz target.
 
 ## Frames from contacts and strangers (`core/src/node/frames.rs`)
 
-All but four frames carry an Olm message and act only on a chat whose session decrypts it.
+All but six frames carry an Olm message and act only on a chat whose session decrypts it.
 
 | Value | From | Used for | Bound |
 |---|---|---|---|
@@ -31,6 +31,10 @@ All but four frames carry an Olm message and act only on a chat whose session de
 | Inbound streams to our onion | anyone reaching us | frames | 16 streams per circuit; 300 s with no frame closes the stream, 60 s without a byte mid-frame closes it and frees its budget (`tor::read_frame`); 64 MiB inbound budget (`InboundBudget`) |
 | `from` in an Olm frame | contact | which session decrypts | must name a chat; the decrypt authenticates it |
 | `Hello.identity_key` + prekey message | stranger with an invite | new chat | must decrypt with one of our one-time keys (single use) and its pass; becomes a *request* until accepted |
+| `Hello.pq` (ML-KEM ciphertext) | stranger with an invite | hybrid session root | base64url, exactly 1,088 bytes (`pqkem::decapsulate_with_seed`); needs the seed of the one-time key the prekey message names; the first message must decrypt under the derived root before the one-time key or seed is spent (`crypto::accept_hybrid`). Absent: classical start, still single-use |
+| `PqKeyRequest` (`from`, `address`, `otk`, `pass`) | stranger with a QR invite | one dial back with our ML-KEM key | `sane_id(from)`, `sane_address(address)`; answered only for a one-time key we still hold, at most `PQ_KEY_ANSWERS` (5) times per invite; `pass` only via 32-byte `decode_secret`, and never installed over the key we use for an open contact's onion or a private relay (`install_invite_key`); the dial needs a v3 onion (`tor::require_onion`). Unknown or spent `otk`: ignored (`pairing::answer_pq_key_request`) |
+| `PqKey` (`otk`, `pq`) | anyone reaching us | the key a QR join encapsulates to | kept only for an `otk` we asked about and still wait on, ≤1,600 chars (`receive_pq_key`); kept only if its SHA-256 equals the QR's `pqh=` (`receive_pq_key`), so a junk answer cannot displace the real one; if only wrong keys arrive the join stops before anything is created |
+| QR or link `addr`, `ck=`, identity key (unverified until the join) | whoever made the code | the onion we dial, our key for it, the reply pass on ours | a scanned pass never replaces the key of a *different* open contact; re-pairing the same contact may, and an unfinished key fetch puts the saved key back (`cancel_pq_key_request`); the reply pass for an open contact goes in a second slot (`client_auth::reply_slot`), leaving their key in place |
 | `Hello.address` | stranger | kept, dialed | `limits::sane_address` (≤128, safe chars), else the transport's view; dialed only if a v3 onion (`tor::require_onion`) |
 | Hello body: relay set / client key / pass / mailbox seed | stranger | routing, onion access | `sanitize_peer_set` (≤4, ≤128 each, deduped); `client_auth::validate_key`; 32-byte secrets via `decode_secret` |
 | `Message.id`, `Burn.id` | contact | kept with the message, matched by receipts | `limits::sane_id` (≤128 printable), else dropped before decrypting |
@@ -61,6 +65,8 @@ All but four frames carry an Olm message and act only on a chat whose session de
 |---|---|---|---|
 | QR `addr=` | whoever made the QR | kept, dialed | `sane_address`; dial needs a v3 onion |
 | QR `ik=`, `otk=` | QR | Olm session | must parse as keys; the Hello must decrypt |
+| QR `pqh=` | QR or link | which ML-KEM key to accept | compared as a string with base64url SHA-256 of the fetched key (`pqkem::key_hash`); mismatch or no answer within 150 s: no join, nothing created. Never a classical fallback while `pqh=` is present |
+| QR / short-code `pq=` | QR, link or short-code answer | ML-KEM encapsulation | base64url, must be a valid 1,184-byte ML-KEM-768 key (`EncapsulationKey::new`), refused by `open_outbound` before anything is sent. Absent: classical start |
 | QR `rs=`, `ck=` | QR | relay set, pass | `sanitize_peer_set`; 32-byte `decode_secret` |
 | Typed short code | user (from a stranger) | slot + SPAKE2 secret | trimmed, lowercased; three openers per invite; wrong code fails the AEAD |
 | Short-code opener / answer | stranger, relay | SPAKE2 + ML-KEM | `two_fields` / `three_fields` length-checked (`take_field`, checked arithmetic) |
@@ -92,6 +98,7 @@ All but four frames carry an Olm message and act only on a chat whose session de
 | Onion keystore file paths | backup | written to disk | `keystore_dest`: plain relative components only |
 | Media ids | backup | file names | `is_media_id` before any path is built |
 | Contact names | backup | shown | `clean_display_name` |
+| ML-KEM seeds (`pq_prekeys`) | backup | answering our open invites | 64 bytes after base64 or dropped; used only to decapsulate for a one-time key the account still holds |
 | Learned update / directory keys | backup | which key signs | re-verified against the recovery key (row under Signed documents) |
 | Everything else (history, relay sets, queued frames) | backup | the restored identity | trusted as the user's own data: restoring a backup someone else made means taking on their identity. Noted, not bounded |
 
