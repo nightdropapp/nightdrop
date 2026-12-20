@@ -436,3 +436,55 @@ fn a_pq_seed_is_not_printed() {
     };
     assert!(!format!("{seed:?}").contains("VERYSECRETSEED"));
 }
+
+/// Let both sides poll until held frames, approvals and receipts have crossed.
+fn settle(a: &mut Node, b: &mut Node) {
+    for _ in 0..6 {
+        let _ = a.pump();
+        let _ = a.flush_held();
+        let _ = b.pump();
+        let _ = b.flush_held();
+    }
+}
+
+fn delivery_of(node: &Node, contact: &str, text: &str) -> String {
+    let found = node.messages(contact).into_iter().find(|m| m.text == text);
+    found.map(|m| m.delivery).unwrap_or_default()
+}
+
+fn copies_of(node: &Node, contact: &str, text: &str) -> usize {
+    node.messages(contact)
+        .iter()
+        .filter(|m| m.text == text)
+        .count()
+}
+
+/// A message not yet delivered when a chat is paired again is sealed for the old session: it must
+/// be sealed again, or the other side drops it and the sender waits for ever (S25/S10, 2026-12-20).
+#[test]
+fn the_inviters_undelivered_message_survives_a_re_pair() {
+    let s = Setup::new("repair-inviter");
+    let (mut alice, mut bob) = paired(&s);
+    let (alice_id, bob_id) = (alice.identity_key(), bob.identity_key());
+    s.net.disconnect("bob");
+    alice.send(&bob_id, "in flight").unwrap();
+    s.net.reconnect("bob");
+    join(&mut bob, &qr(&mut alice));
+    settle(&mut alice, &mut bob);
+    assert_eq!(copies_of(&bob, &alice_id, "in flight"), 1);
+    assert_eq!(delivery_of(&alice, &bob_id, "in flight"), "delivered");
+}
+
+#[test]
+fn the_joiners_undelivered_message_survives_a_re_pair() {
+    let s = Setup::new("repair-joiner");
+    let (mut alice, mut bob) = paired(&s);
+    let (alice_id, bob_id) = (alice.identity_key(), bob.identity_key());
+    s.net.disconnect("alice");
+    bob.send(&alice_id, "in flight").unwrap();
+    s.net.reconnect("alice");
+    join(&mut bob, &qr(&mut alice));
+    settle(&mut alice, &mut bob);
+    assert_eq!(copies_of(&alice, &bob_id, "in flight"), 1);
+    assert_eq!(delivery_of(&bob, &alice_id, "in flight"), "delivered");
+}

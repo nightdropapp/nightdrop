@@ -167,6 +167,10 @@ support, relays), until the user taps **Accept**; Decline leaves it nothing.
 - From 0.2 it also carries the inviter's single-use **pairing pass** (`ck=`, above). It does
   not carry the inviter's relay set: the joiner holds its messages until the inviter's first
   `RelaySet`, which goes out on Accept.
+- Pairing an open chat again replaces its session, and whatever was not yet delivered is sealed
+  for the old one. Each side therefore seals its unconfirmed text messages again
+  (`resend_unconfirmed`): the inviter as it adopts the joiner's `Hello`, the joiner once
+  `Approved` says the inviter has. Photos, files and burn messages are not resent.
 - Every bundle also names a one-time **ML-KEM-768** key: the short-code answer carries it (`pq=`),
   while the QR and shared link carry only its SHA-256 (`pqh=`, to keep the QR small), and the joiner
   fetches the key from the inviter over Tor (`PqKeyRequest` → `PqKey`) and checks it before joining.
@@ -342,7 +346,7 @@ on a re-pair (new session) exactly like `verified`.
   standing announcements are retried once it updates. Their first readable frame, or a `Version`
   of 0.2 or later, clears the flag and the queue goes out. The chat shows "{name} needs to update
   Night Drop". And the first load of a 0.1.x state re-holds every text message of ours that no
-  receipt confirmed (`resend_after_upgrade`, same ids, so the peer drops what it already has):
+  receipt confirmed (`resend_unconfirmed`, same ids, so the peer drops what it already has):
   what a 0.1 app sent after the other side updated never arrived. Each outdated contact is also
   told **once, in its own format** (a wire-v2 `Message`, `wire::encode_legacy`), that we updated
   and they need to; our chat notes it was sent (`send_upgrade_notices`; remove after 0.4,

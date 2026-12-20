@@ -120,6 +120,8 @@ impl Node {
                             &contact_id,
                             &Frame::Approved { from, code },
                         );
+                        // What they had not received is sealed for the old session.
+                        self.resend_unconfirmed(Some(&contact_id));
                     }
                 } else {
                     // Which branch this took is the whole authorization story, so say it out loud:
@@ -551,6 +553,9 @@ impl Node {
                         self.announce_block_to(&from);
                         self.announce_burns_to(&from);
                         self.announce_version_to(&from);
+                        // After a re-pair they can only read what is sealed for the new session,
+                        // and only now is it certain that they hold it.
+                        self.resend_unconfirmed(Some(&from));
                     }
                     return Ok(Some((from, String::new())));
                 }

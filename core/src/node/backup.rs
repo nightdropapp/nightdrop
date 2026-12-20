@@ -502,7 +502,7 @@ impl Node {
             );
         }
         if upgrading {
-            node.resend_after_upgrade();
+            node.resend_unconfirmed(None);
         }
         Ok(node)
     }
