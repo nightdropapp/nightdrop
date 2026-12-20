@@ -80,3 +80,6 @@ social-credentials.txt
 # This machine's private values (LAN addresses, device serials, key locations). The repo is
 # public; MAINTENANCE.md and docs/hosting.md refer to this file instead of publishing them.
 MAINTENANCE.local.md
+
+# Local index for AI agents; rules live in the committed docs it names.
+AGENTS.md
