@@ -1368,11 +1368,21 @@ impl NightdropCore {
     /// the lock released, then record what happened. `Err` if any of them reached neither the peer
     /// nor a relay — what the call used to return when it dialled inline, under the lock.
     fn send_for_caller(&self, sends: Vec<crate::node::Outbound>) -> Result<()> {
+        self.send_for_caller_reached(sends).map(|_| ())
+    }
+
+    /// [`send_for_caller`](Self::send_for_caller), also saying whether every frame reached the peer
+    /// or a relay. A miss to a peer with no relay route is held, not an error, but a caller that
+    /// repeats its own frame (the QR key request) wants to know, to try again soon.
+    fn send_for_caller_reached(&self, sends: Vec<crate::node::Outbound>) -> Result<bool> {
         if sends.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         let finished = crate::node::run_outbox(sends);
         let failed = finished.iter().any(|f| f.caller_failed());
+        let reached = !finished
+            .iter()
+            .any(|f| matches!(f.delivery, crate::node::Delivery::Failed));
         let affected = {
             let mut g = self.lock();
             let affected = g.me.apply_outbound(finished);
@@ -1385,7 +1395,7 @@ impl NightdropCore {
         if failed {
             anyhow::bail!("peer offline and no relay accepted the message");
         }
-        Ok(())
+        Ok(reached)
     }
 
     /// Acquire the inner lock, **recovering from poisoning** (§1.5.3): a thread that panicked while
@@ -1680,12 +1690,7 @@ impl NightdropCore {
     pub fn create_invite(&self) -> Result<PairingInvite> {
         let mut g = self.lock();
         let bundle = g.me.publish_bundle();
-        let mut qr_payload = format!(
-            "nightdrop://pair?addr={}&ik={}&otk={}",
-            g.me.address(),
-            bundle.identity_key,
-            bundle.one_time_key
-        );
+        let mut qr_payload = qr_link(&g.me.address(), &bundle);
         // A pass for our onion (`optional-relay.md` §5): lets the joiner's Hello through even once
         // our onion admits only contacts. Single-use, and gone in a day if nobody scans it.
         if let Some(ck) = g.me.issue_pass(&bundle.one_time_key) {
@@ -1712,11 +1717,33 @@ impl NightdropCore {
     /// `nightdrop://pair?addr=...&ik=...&otk=...`. Opens a session and sends the Hello. This
     /// is the relay-free pairing path used over Tor (the QR carries the inviter's `.onion`).
     pub fn connect_via_qr(&self, payload: &str) -> Result<Contact> {
-        let (addr, bundle) = parse_invite(payload)?;
+        // Mail and chat apps wrap a long link. No field contains whitespace, so it is all removed.
+        let payload: String = payload.split_whitespace().collect();
+        let payload = payload.as_str();
+        let (addr, mut bundle) = parse_invite(payload)?;
         let invite = parse_invite_extras(payload);
+        // A QR carries only the hash of the inviter's ML-KEM key: fetch the key and check it before
+        // anything is spent. Never a classical fallback: no key, no join.
+        if bundle.pq_key.is_none() {
+            if let Some(hash) = invite_param(payload, "pqh") {
+                if let Some(contact) = self.same_qr_join(&bundle.one_time_key) {
+                    return Ok(contact);
+                }
+                bundle.pq_key =
+                    Some(self.fetch_pq_key(&addr, &bundle, invite.pass.as_ref(), hash)?);
+            }
+        }
+        let otk = bundle.one_time_key.clone();
         let (contact, sends) = {
             let mut g = self.lock();
-            let contact_id = g.me.connect_with_invite(&addr, &bundle, invite)?;
+            let contact_id = match g.me.connect_with_invite(&addr, &bundle, invite) {
+                Ok(id) => id,
+                Err(e) => {
+                    g.me.cancel_pq_key_request(&otk);
+                    return Err(e);
+                }
+            };
+            g.me.finish_qr_join(&otk, &contact_id);
             // The recipient must accept before anything is delivered (they always require
             // approval, §5), just like a short-code join — show the waiting notice until we hear
             // back (cleared on the approval signal or the first received message).
@@ -1733,6 +1760,87 @@ impl NightdropCore {
         // fail the join; anything else this call queued for its caller is sent here, off the lock.
         self.send_for_caller(sends)?;
         Ok(contact)
+    }
+
+    /// A join of this QR already under way (the code scanned again while it connects) or done: wait
+    /// for it and return its chat. `None` if there is none, or it failed, so this scan joins afresh.
+    /// Without this a second scan started its own fetch, the first took the key, and the second
+    /// waited out [`PQ_KEY_WAIT`] to report "Couldn't reach" for a pairing that had worked.
+    fn same_qr_join(&self, otk: &str) -> Option<Contact> {
+        let deadline = std::time::Instant::now() + PQ_KEY_WAIT + Duration::from_secs(5);
+        loop {
+            {
+                let g = self.lock();
+                if let Some(id) = g.me.qr_joined(otk) {
+                    return g.me.contacts().into_iter().find(|c| &c.id == id);
+                }
+                if !g.me.pq_fetch_pending(otk) || std::time::Instant::now() >= deadline {
+                    return None;
+                }
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    /// Ask the inviter for the ML-KEM key a QR invite names by its hash (`pqh=`), and wait for it
+    /// (`docs/design/post-quantum.md` §4.3). The answer is a dial back to our onion, so it can take
+    /// a while; the request is repeated in case one went nowhere. Runs without the core lock held,
+    /// so the poller can take the answer in.
+    fn fetch_pq_key(
+        &self,
+        addr: &str,
+        bundle: &PreKeyBundle,
+        pass: Option<&[u8; 32]>,
+        hash: &str,
+    ) -> Result<String> {
+        let otk = &bundle.one_time_key;
+        let request = self.lock().me.pq_key_request(addr, bundle, pass, hash);
+        let deadline = std::time::Instant::now() + PQ_KEY_WAIT;
+        let mut next_send = std::time::Instant::now();
+        loop {
+            let now = std::time::Instant::now();
+            if now >= next_send {
+                next_send = now + PQ_KEY_RESEND;
+                let (queued, sends) = {
+                    let mut g = self.lock();
+                    let queued =
+                        g.me.send_pq_key_request(addr, &bundle.identity_key, &request);
+                    (queued, g.me.take_caller_outbox())
+                };
+                let reached = queued.and_then(|()| self.send_for_caller_reached(sends));
+                if !matches!(reached, Ok(true)) {
+                    // A failed dial has already cost PEER_DIAL_TIMEOUT: try again soon rather than
+                    // sit out the rest of the slot.
+                    crate::diag!(
+                        "pair: post-quantum key request did not get through; retrying soon"
+                    );
+                    next_send = std::time::Instant::now() + PQ_KEY_RETRY;
+                }
+            }
+            // Bound first: in the `if let` itself the guard would live through the block, and the
+            // cancel below would lock again (deadlock).
+            let arrived = self.lock().me.take_pq_key(otk);
+            // `receive_pq_key` keeps only the key the invite's hash names.
+            if let Some(pq) = arrived {
+                return Ok(pq);
+            }
+            if std::time::Instant::now() >= deadline {
+                let mismatched = self.lock().me.pq_key_mismatched(otk);
+                self.lock().me.cancel_pq_key_request(otk);
+                if mismatched {
+                    anyhow::bail!(
+                        "The other device sent a security key that doesn't match its QR code, so \
+                         pairing was stopped. Create a new invite and scan it again."
+                    );
+                }
+                anyhow::bail!(
+                    "Couldn't reach the other device to finish pairing. Keep Night Drop open on \
+                     both devices, check they're online, then scan the code again. If it keeps \
+                     failing, ask them for a new invite."
+                );
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
     }
 
     /// Create a short-code invite via the rendezvous mailbox (§5b/§5c). Returns the full
@@ -3199,19 +3307,70 @@ pub(crate) fn parse_invite_extras(payload: &str) -> crate::node::InviteExtras {
     }
 }
 
+/// The `nightdrop://pair?addr=…&ik=…&otk=…[&pq=…]` link a QR, a shared link and a short-code
+/// response all start from. `pq` is the bundle's ML-KEM key for a hybrid session start.
+pub(crate) fn pair_link(address: &str, bundle: &PreKeyBundle) -> String {
+    let mut link = format!(
+        "nightdrop://pair?addr={address}&ik={}&otk={}",
+        bundle.identity_key, bundle.one_time_key
+    );
+    if let Some(pq) = &bundle.pq_key {
+        link.push_str(&format!("&pq={pq}"));
+    }
+    link
+}
+
+/// The QR and shared-link form of [`pair_link`]: the hash of the ML-KEM key (`pqh=`) in place of
+/// the 1,184-byte key, so the code stays small enough to scan phone to phone
+/// (`docs/design/post-quantum.md` §4.3). The joiner fetches the key and checks it against the hash.
+pub(crate) fn qr_link(address: &str, bundle: &PreKeyBundle) -> String {
+    let mut link = pair_link(
+        address,
+        &PreKeyBundle {
+            pq_key: None,
+            ..bundle.clone()
+        },
+    );
+    if let Some(hash) = bundle.pq_key.as_deref().and_then(crate::pqkem::key_hash) {
+        link.push_str(&format!("&pqh={hash}"));
+    }
+    link
+}
+
+/// How long a QR join waits for the inviter's ML-KEM key: the answer is a dial back to our onion,
+/// ~15 s on a warm Tor, longer on a cold one.
+#[cfg(not(test))]
+const PQ_KEY_WAIT: Duration = Duration::from_secs(150);
+#[cfg(test)]
+const PQ_KEY_WAIT: Duration = Duration::from_secs(3);
+/// How soon a key request whose dial failed is sent again: a short pause, so a dial that fails at
+/// once (no network) does not spin.
+#[cfg(not(test))]
+const PQ_KEY_RETRY: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const PQ_KEY_RETRY: Duration = Duration::from_millis(50);
+/// How often that request is repeated while waiting, in case one dial went nowhere.
+#[cfg(not(test))]
+const PQ_KEY_RESEND: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const PQ_KEY_RESEND: Duration = Duration::from_millis(1_500);
+
 /// Parse `nightdrop://pair?addr=...&ik=...&otk=...` into (address, pre-key bundle).
 pub(crate) fn parse_invite(payload: &str) -> Result<(String, PreKeyBundle)> {
     let query = payload
         .split_once("://pair?")
         .map(|(_, q)| q)
         .ok_or_else(|| anyhow::anyhow!("not a Night Drop invite"))?;
-    let (mut addr, mut ik, mut otk) = (None, None, None);
+    let (mut addr, mut ik, mut otk, mut pq) = (None, None, None, None);
     for kv in query.split('&') {
         if let Some((k, v)) = kv.split_once('=') {
             match k {
                 "addr" => addr = Some(v.to_string()),
                 "ik" => ik = Some(v.to_string()),
                 "otk" => otk = Some(v.to_string()),
+                // Validated where it is used: `open_outbound` refuses a malformed key before
+                // anything is sent.
+                "pq" => pq = Some(v.to_string()),
                 _ => {}
             }
         }
@@ -3226,6 +3385,7 @@ pub(crate) fn parse_invite(payload: &str) -> Result<(String, PreKeyBundle)> {
         PreKeyBundle {
             identity_key: ik.ok_or_else(|| anyhow::anyhow!("invite missing ik"))?,
             one_time_key: otk.ok_or_else(|| anyhow::anyhow!("invite missing otk"))?,
+            pq_key: pq,
         },
     ))
 }
@@ -3358,7 +3518,7 @@ mod tests {
         );
         let b = NightdropCore::new_with_transport(Box::new(net.endpoint("b.onion")), None, false);
         let invite = a.create_invite().unwrap();
-        b.connect_via_qr(&invite.qr_payload).unwrap();
+        join_polled(&a, &b, &invite.qr_payload, false).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let a_contact = loop {
             a.poll_once().unwrap();
@@ -3452,7 +3612,7 @@ mod tests {
         );
 
         let invite = a.create_invite().unwrap();
-        let b_contact = b.connect_via_qr(&invite.qr_payload).unwrap().id;
+        let b_contact = join_polled(&a, &b, &invite.qr_payload, true).unwrap().id;
         a.poll_once().unwrap();
         let a_contact = a.incoming_requests()[0].id.clone();
         a.authorize(&a_contact, true).unwrap();
@@ -4332,7 +4492,7 @@ mod tests {
             a.incoming_requests().is_empty(),
             "no demo peer in real mode"
         );
-        let b_contact = b.connect_via_qr(&invite.qr_payload).unwrap().id;
+        let b_contact = join_polled(&a, &b, &invite.qr_payload, true).unwrap().id;
         // The recipient must approve first (they always require authorization, §5), so the joiner
         // shows a "waiting for approval" notice right after connecting — even on the QR/invite-link
         // path, not just short codes.
@@ -4714,5 +4874,221 @@ mod tests {
         let net = MemoryNetwork::new();
         let a = NightdropCore::new_with_transport(Box::new(net.endpoint("a")), None, false);
         assert!(a.create_server_backup(24, true).is_err());
+    }
+
+    /// Join `b` from `link` while both cores poll, as their pollers would: the QR join waits for
+    /// the inviter's ML-KEM key, which arrives through `b`'s own inbound processing.
+    fn join_polled(
+        a: &NightdropCore,
+        b: &NightdropCore,
+        link: &str,
+        a_polls: bool,
+    ) -> Result<Contact> {
+        let done = AtomicBool::new(false);
+        thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    if a_polls {
+                        let _ = a.poll_once();
+                    }
+                    let _ = b.poll_once();
+                    thread::sleep(Duration::from_millis(10));
+                }
+            });
+            let joined = b.connect_via_qr(link);
+            done.store(true, Ordering::Relaxed);
+            joined
+        })
+    }
+
+    fn two_cores() -> (MemoryNetwork, NightdropCore, NightdropCore) {
+        let net = MemoryNetwork::new();
+        let a = NightdropCore::new_with_transport(Box::new(net.endpoint("a.onion")), None, true);
+        let b = NightdropCore::new_with_transport(Box::new(net.endpoint("b.onion")), None, false);
+        (net, a, b)
+    }
+
+    /// A QR carries the hash of the ML-KEM key, not the key, so it stays scannable
+    /// (`docs/design/post-quantum.md` §4.3); a short-code response still carries the key itself.
+    #[test]
+    fn a_qr_invite_carries_the_key_hash_and_stays_small() {
+        let (_net, a, _b) = two_cores();
+        let link = a.create_invite().unwrap().qr_payload;
+        assert!(link.contains("&pqh="), "{link}");
+        assert!(!link.contains("&pq="), "{link}");
+        assert!(link.len() < 400, "{} chars: {link}", link.len());
+    }
+
+    /// A shared link wrapped across lines by a mail or chat app still pairs — over a hybrid session,
+    /// with the key fetched from the inviter and checked against the link's hash.
+    #[test]
+    fn a_wrapped_invite_link_still_pairs() {
+        let (_net, a, b) = two_cores();
+        let link = a.create_invite().unwrap().qr_payload;
+        let wrapped: String = link
+            .as_bytes()
+            .chunks(76)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect::<Vec<_>>()
+            .join("\r\n ");
+        let contact = join_polled(&a, &b, &format!("  {wrapped}\n"), true).unwrap();
+        a.poll_once().unwrap();
+        assert_eq!(a.incoming_requests().len(), 1);
+        let notice = |c: &NightdropCore, id: &str| {
+            c.messages(id).iter().any(|m| m.kind == "classical_pairing")
+        };
+        assert!(!notice(&b, &contact.id), "hybrid: no older-app notice");
+    }
+
+    /// A key that does not match the QR's hash stops the join before anything is spent; the same
+    /// invite still pairs from its real link.
+    #[test]
+    fn a_key_that_does_not_match_the_qr_stops_the_join() {
+        let (_net, a, b) = two_cores();
+        let link = a.create_invite().unwrap().qr_payload;
+        let other = crate::pqkem::key_hash(&crate::pqkem::public_from_seed(&[7u8; 64])).unwrap();
+        let (head, _) = link.split_once("&pqh=").unwrap();
+        let rest = link.split_once("&pqh=").unwrap().1;
+        let tail = rest
+            .split_once('&')
+            .map(|(_, t)| format!("&{t}"))
+            .unwrap_or_default();
+        let forged = format!("{head}&pqh={other}{tail}");
+        let err = join_polled(&a, &b, &forged, true).unwrap_err();
+        assert!(format!("{err:#}").contains("doesn't match"), "{err:#}");
+        assert!(b.contacts().is_empty());
+        a.poll_once().unwrap();
+        assert!(a.incoming_requests().is_empty());
+        join_polled(&a, &b, &link, true).unwrap();
+        a.poll_once().unwrap();
+        assert_eq!(a.incoming_requests().len(), 1);
+    }
+
+    /// The same QR scanned again while its join is still fetching the key (the user left the screen
+    /// and scanned again), and once more after it joined: one chat, one request, and every scan
+    /// returns that chat. Each used to start its own fetch; the first took the key and the others
+    /// waited out the deadline, showing "Couldn't reach" for a pairing that had worked (S10,
+    /// 2026-12-06).
+    #[test]
+    fn scanning_the_same_qr_again_joins_once() {
+        let (_net, a, b) = two_cores();
+        let link = a.create_invite().unwrap().qr_payload;
+        let (answer, done) = (AtomicBool::new(false), AtomicBool::new(false));
+        let (first, second) = thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    if answer.load(Ordering::Relaxed) {
+                        let _ = a.poll_once();
+                    }
+                    let _ = b.poll_once();
+                    thread::sleep(Duration::from_millis(10));
+                }
+            });
+            let first = s.spawn(|| b.connect_via_qr(&link));
+            thread::sleep(Duration::from_millis(100));
+            let second = s.spawn(|| b.connect_via_qr(&link));
+            thread::sleep(Duration::from_millis(100)); // both are waiting for the key now
+            answer.store(true, Ordering::Relaxed);
+            let joined = (first.join().unwrap(), second.join().unwrap());
+            done.store(true, Ordering::Relaxed);
+            joined
+        });
+        let (first, second) = (first.unwrap(), second.unwrap());
+        assert_eq!(second.id, first.id);
+        assert_eq!(
+            b.connect_via_qr(&link).unwrap().id,
+            first.id,
+            "a later rescan"
+        );
+        assert_eq!(b.contacts().len(), 1);
+        a.poll_once().unwrap();
+        assert_eq!(a.incoming_requests().len(), 1);
+    }
+
+    /// Asynchronous like Tor, and its first `fails` dials fail, as a Tor dial to an onion that
+    /// cannot be reached yet does.
+    struct FlakyDial {
+        inner: crate::transport::MemoryTransport,
+        fails: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Transport for FlakyDial {
+        fn address(&self) -> crate::transport::Address {
+            self.inner.address()
+        }
+        fn send(&self, peer: &str, frame: &[u8]) -> Result<()> {
+            let left = self.fails.load(Ordering::SeqCst);
+            if left > 0 {
+                self.fails.store(left - 1, Ordering::SeqCst);
+                anyhow::bail!("peer dial timed out");
+            }
+            self.inner.send(peer, frame)
+        }
+        fn try_recv(&self) -> Option<(crate::transport::Address, Vec<u8>)> {
+            self.inner.try_recv()
+        }
+        fn is_synchronous(&self) -> bool {
+            false
+        }
+    }
+
+    /// A key request whose dial failed is sent again soon, not at the next [`PQ_KEY_RESEND`] slot:
+    /// a failed Tor dial takes 15 s, so waiting out a 30 s slot after it added ~15 s idle per miss
+    /// (S10, 2026-12-06: two misses, 71 s from scan to Hello).
+    #[test]
+    fn a_failed_key_request_dial_is_retried_soon() {
+        let net = MemoryNetwork::new();
+        let a = NightdropCore::new_with_transport(Box::new(net.endpoint("a.onion")), None, true);
+        let flaky = FlakyDial {
+            inner: net.endpoint("b.onion"),
+            fails: std::sync::atomic::AtomicUsize::new(4),
+        };
+        let b = NightdropCore::new_with_transport(Box::new(flaky), None, false);
+        let link = a.create_invite().unwrap().qr_payload;
+        let started = std::time::Instant::now();
+        join_polled(&a, &b, &link, true).unwrap();
+        // Four misses a PQ_KEY_RESEND (1.5 s here) apart would take 6 s, past PQ_KEY_WAIT; retried
+        // soon, they cost one 250 ms wait each.
+        assert!(
+            started.elapsed() < Duration::from_millis(1_500),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// No answer from the inviter: the join gives up with a clear error and creates nothing.
+    #[test]
+    fn a_qr_join_with_no_answer_gives_up_cleanly() {
+        let net = MemoryNetwork::new();
+        // No poller: nothing ever answers.
+        let a = NightdropCore::new_with_transport(Box::new(net.endpoint("a.onion")), None, false);
+        let b = NightdropCore::new_with_transport(Box::new(net.endpoint("b.onion")), None, false);
+        let link = a.create_invite().unwrap().qr_payload;
+        let err = join_polled(&a, &b, &link, false).unwrap_err();
+        assert!(format!("{err:#}").contains("Couldn't reach"), "{err:#}");
+        assert!(b.contacts().is_empty());
+    }
+
+    /// An invite with no ML-KEM key (an older inviter) pairs classically, and both sides are told
+    /// why the chat lacks post-quantum protection.
+    #[test]
+    fn a_classical_pairing_tells_both_sides() {
+        let (_net, a, b) = two_cores();
+        let link = a.create_invite().unwrap().qr_payload;
+        let (head, rest) = link.split_once("&pqh=").unwrap();
+        let tail = rest
+            .split_once('&')
+            .map(|(_, t)| format!("&{t}"))
+            .unwrap_or_default();
+        let old = format!("{head}{tail}");
+        let contact = b.connect_via_qr(&old).unwrap();
+        a.poll_once().unwrap();
+        let req = a.incoming_requests();
+        assert_eq!(req.len(), 1);
+        let notice = |c: &NightdropCore, id: &str| {
+            c.messages(id).iter().any(|m| m.kind == "classical_pairing")
+        };
+        assert!(notice(&b, &contact.id), "joiner told");
+        assert!(notice(&a, &req[0].id), "inviter told");
     }
 }

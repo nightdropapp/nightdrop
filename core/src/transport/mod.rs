@@ -228,9 +228,10 @@ pub trait Transport: Send + Sync {
         None
     }
 
-    /// Put a previously-saved client secret back into the keystore at startup. With the keystore
-    /// in memory this is what keeps a restricted peer reachable across restarts; without it every
-    /// chat would silently fall back to relay-only after each launch.
+    /// Install `secret` as our client key for `peer_onion`, **replacing** any key already held for
+    /// it (the keystore holds one per onion). Used at startup to put saved keys back, with the
+    /// keystore in memory this is what keeps a restricted peer reachable across restarts, and
+    /// during pairing, where an invite's pass is later replaced by our own key.
     fn insert_client_key(&self, _peer_onion: &str, _secret: &[u8; 32]) -> Result<()> {
         Ok(())
     }

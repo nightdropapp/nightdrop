@@ -5,7 +5,7 @@ class MainFlutterWindow: NSWindow {
   private var screenshots: FlutterMethodChannel?
 
   // A chat whose contact has "Block screenshots" on is open (Dart's `holdBlock`).
-  private var heldByChat = false
+  private var heldByChat = true  // blocked until Dart says otherwise
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -52,7 +52,7 @@ class MainFlutterWindow: NSWindow {
   }
 
   private func applyCaptureBlock() {
-    sharingType = (Self.blockCapture() || heldByChat) ? .none : .readOnly
+    sharingType = heldByChat ? .none : .readOnly
   }
 
   private static let blockCaptureKey = "block_capture"

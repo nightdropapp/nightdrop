@@ -68,7 +68,26 @@ pub enum Frame {
         identity_key: String,
         address: String,
         message: WireOlm,
+        /// The ML-KEM-768 ciphertext (base64url) of a hybrid post-quantum session start
+        /// (`crypto::open_outbound`). Absent from a build that predates it, or toward an inviter
+        /// whose bundle had no ML-KEM key. A build that predates it ignores the field, derives
+        /// a classical root, and the first message fails to decrypt: it fails closed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pq: Option<String>,
     },
+    /// Joiner → inviter, before the `Hello`: "send me the ML-KEM key behind this one-time key". A
+    /// QR invite carries only the key's hash (`pqh=`, `docs/design/post-quantum.md` §4.3). `from`
+    /// is the joiner's identity key, `address` where to answer, `pass` an onion pass for it.
+    PqKeyRequest {
+        from: String,
+        address: String,
+        otk: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pass: Option<String>,
+    },
+    /// Inviter → joiner: the ML-KEM-768 key (base64url) paired with `otk`. The joiner uses it only
+    /// if its SHA-256 matches the invite's `pqh=`.
+    PqKey { otk: String, pq: String },
     /// One leg of the short-code PAKE bouncer (§5b). Opaque SPAKE2 bytes.
     Pake { data: String },
     /// A normal ratcheted message on an established session. `from` is the sender's
@@ -488,7 +507,8 @@ mod tests {
         let alice = LocalIdentity::generate();
         let mut bob = LocalIdentity::generate();
         let bundle = bob.publish_prekey_bundle();
-        let mut session = crypto::open_outbound(&alice, &bundle).unwrap();
+        let out = crypto::open_outbound(&alice, &bundle).unwrap();
+        let mut session = out.session;
 
         let original = crypto::encrypt(&mut session, b"over the wire").unwrap();
         let wired = WireOlm::from_olm(&original);
@@ -496,8 +516,13 @@ mod tests {
         let back: WireOlm = serde_json::from_slice(&bytes).unwrap();
         let recovered = back.to_olm().unwrap();
 
-        let accepted =
-            crypto::accept_inbound(&mut bob, &alice.curve25519().to_base64(), &recovered).unwrap();
+        let accepted = crypto::accept_inbound(
+            &mut bob,
+            &alice.curve25519().to_base64(),
+            &recovered,
+            out.pq.as_deref(),
+        )
+        .unwrap();
         assert_eq!(accepted.first_plaintext, b"over the wire");
     }
 
@@ -510,8 +535,30 @@ mod tests {
                 message_type: 0,
                 body: "zzz".to_string(),
             },
+            pq: Some("ct".to_string()),
         };
         assert_eq!(decode(&encode(&hello)).unwrap(), hello);
+
+        for request in [
+            Frame::PqKeyRequest {
+                from: "ik".into(),
+                address: "j.onion".into(),
+                otk: "otk".into(),
+                pass: Some("p".into()),
+            },
+            Frame::PqKeyRequest {
+                from: "ik".into(),
+                address: "j.onion".into(),
+                otk: "otk".into(),
+                pass: None,
+            },
+            Frame::PqKey {
+                otk: "otk".into(),
+                pq: "key".into(),
+            },
+        ] {
+            assert_eq!(decode(&encode(&request)).unwrap(), request);
+        }
 
         let message = Frame::Message {
             from: "ikey".to_string(),

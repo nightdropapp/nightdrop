@@ -977,6 +977,33 @@ fn receipt_survives_a_dead_connection(synchronous: bool) {
     assert_eq!(delivery(&alice), "delivered");
 }
 
+/// A QR join's key request and the inviter's answer go out over fresh connections. Written into a
+/// kept-open connection that had died, `send` "succeeds" and the frame vanishes: an S10 that had
+/// just chatted with the inviter re-sent its request into the dead stream for 4.5 minutes, so the
+/// pairing stalled until arti finally failed the write (2026-12-06).
+#[test]
+fn a_qr_key_exchange_is_not_lost_in_dead_kept_open_connections() {
+    let net = MemoryNetwork::new();
+    let stale = |name: &str| StaleStream {
+        inner: net.endpoint(name),
+        stale: Arc::new(AtomicBool::new(true)),
+        synchronous: Arc::new(AtomicBool::new(true)),
+    };
+    let mut alice = Node::new(Box::new(stale("alice")));
+    let mut bob = Node::new(Box::new(stale("bob")));
+    let bundle = alice.publish_bundle();
+    let pq = bundle.pq_key.clone().expect("a hybrid bundle");
+    let hash = crate::pqkem::key_hash(&pq).unwrap();
+    let request = bob.pq_key_request("alice", &bundle, None, &hash);
+    bob.send_pq_key_request("alice", &bundle.identity_key, &request)
+        .unwrap();
+    for _ in 0..3 {
+        alice.pump().unwrap();
+        bob.pump().unwrap();
+    }
+    assert_eq!(bob.take_pq_key(&bundle.one_time_key), Some(pq));
+}
+
 /// A transport whose relay posts fail while `relay_down` is set, as when a phone's Tor client can
 /// reach neither its peer nor the relay.
 struct NoRoute {

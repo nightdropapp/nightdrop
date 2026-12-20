@@ -104,13 +104,11 @@ class MainActivity : FlutterActivity() {
     private var recording = false
     private var lastRecordingState = -1
 
-    // A chat whose contact has "Block screenshots" on is open: captures are blocked for it whatever
-    // our own setting (Dart's `holdBlock`). In memory: the chat sets it on open and clears it on
-    // close.
-    private var heldByChat = false
+    // Captures blocked right now, as Dart last said (`holdBlock`): the chat list, or a chat both
+    // sides block. Blocked until it says otherwise.
+    private var held = true
 
-    /// Captures blocked right now: our own setting, or a chat that asked.
-    private fun blocking(): Boolean = blockCapture() || heldByChat
+    private fun blocking(): Boolean = held
 
     /// Make the window's FLAG_SECURE match [blocking]. On API 33+ nothing else sets the flag; below
     /// that, onPause sets it for the Recents thumbnail and onResume calls this to put it back.
@@ -234,7 +232,7 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     "holdBlock" -> {
-                        heldByChat = call.arguments as? Boolean ?: false
+                        held = call.arguments as? Boolean ?: true
                         applySecure()
                         result.success(null)
                     }
@@ -255,7 +253,7 @@ class MainActivity : FlutterActivity() {
         } else {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
-        if (blockCapture()) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (blocking()) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 
     private fun blockCapture(): Boolean =

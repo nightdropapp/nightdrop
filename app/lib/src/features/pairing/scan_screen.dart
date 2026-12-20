@@ -54,9 +54,9 @@ class ScanScreen extends StatefulWidget {
 const _cameraStallTimeout = Duration(seconds: 7);
 
 /// How long to keep trying before telling the user it isn't working. The reader re-attempts a
-/// decode every [_scanRetryInterval], so this is roughly 33 attempts — plenty for a dense invite
-/// QR read off a screen, while still failing loudly instead of hanging forever.
-const _scanDeadline = Duration(seconds: 5);
+/// decode every [_scanRetryInterval] plus the decode itself, so 15 s gives a slow phone many
+/// attempts, while still failing loudly instead of hanging forever.
+const _scanDeadline = Duration(seconds: 15);
 
 /// Gap between decode attempts. Deliberately well under the requested 500ms: a dense
 /// pre-authorized QR often needs several passes before one lands.
@@ -71,10 +71,6 @@ class _ScanScreenState extends State<ScanScreen> {
 
   /// Fires [_scanDeadline] after scanning starts if nothing usable has been read.
   Timer? _deadline;
-
-  /// True once the deadline passed. Scanning is paused until the user retries, so the camera
-  /// isn't left running against a QR it will never accept.
-  bool _gaveUp = false;
 
   /// Camera runtime-permission status. `null` while the first request is in flight. We gate the
   /// reader on this so a fresh install gets an explicit prompt (and a clear "denied" path) instead
@@ -116,7 +112,8 @@ class _ScanScreenState extends State<ScanScreen> {
     if (!canScanQr) return;
     _deadline = Timer(_scanDeadline, () {
       if (!mounted || _handled || _cameraError != null) return;
-      setState(() => _gaveUp = true);
+      // Advice only: scanning carries on. A dense hybrid invite can first decode after this fires
+      // (S25, 2026-12-05), and that read used to be thrown away until the user tapped retry.
       final l10n = AppLocalizations.of(context)!;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(_sawForeignQr ? l10n.qrNotRecognised : l10n.qrNoneFound),
@@ -130,10 +127,7 @@ class _ScanScreenState extends State<ScanScreen> {
   void _rescan() {
     if (!mounted) return;
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    setState(() {
-      _gaveUp = false;
-      _sawForeignQr = false;
-    });
+    setState(() => _sawForeignQr = false);
     _startDeadline();
   }
 
@@ -162,7 +156,7 @@ class _ScanScreenState extends State<ScanScreen> {
 
   void _onScan(Code code) {
     _onFrame();
-    if (_handled || _gaveUp) return;
+    if (_handled) return;
     final text = code.text?.trim();
     if (text == null || text.isEmpty) return;
     if (!(widget.raw || isScannablePairing(text))) {
@@ -174,6 +168,7 @@ class _ScanScreenState extends State<ScanScreen> {
     _handled = true;
     _watchdog?.cancel();
     _deadline?.cancel();
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
     setState(() => _detected = true);
     // Let the "connecting" overlay paint one frame before we pop, so the successful read is
     // visibly acknowledged rather than the camera just disappearing.
@@ -186,7 +181,6 @@ class _ScanScreenState extends State<ScanScreen> {
     setState(() {
       _cameraError = null;
       _readerEpoch++;
-      _gaveUp = false;
       _sawForeignQr = false;
     });
     _startWatchdog();
@@ -270,6 +264,9 @@ class _ScanScreenState extends State<ScanScreen> {
               // default centre-50% (so the user doesn't have to frame it perfectly), and — most
               // importantly — a short inter-attempt delay. The default 1s delay means only ~1
               // decode try per second; 150ms gives ~6×, which is what actually locks a dense code.
+              // 1080p at 1×: the QR carries the ML-KEM key's hash, not the key, so it is ~69 modules
+              // across. The full-key code (141 modules) needed 4K and a 2× start zoom, and that zoom
+              // stopped an S10 reading the small code until the user zoomed out (2026-12-05).
               resolution: ResolutionPreset.veryHigh,
               cropPercent: 0.8,
               scanDelay: _scanRetryInterval,

@@ -137,12 +137,28 @@ class ScreenshotDetector {
     }
   }
 
-  /// Block captures while a chat whose contact asked for it is open, whatever our own setting
-  /// (where [canBlockCapture]; elsewhere there is nothing to hold). Released when it closes.
-  static Future<void> holdBlock(bool hold) async {
+  // What is blocked is decided here, not natively: the chat list, always, and an open chat when
+  // both sides have "Block screenshots" on.
+  static bool _listHeld = false;
+  static bool _chatHeld = false;
+
+  /// The chat list is on top (or no longer is).
+  static Future<void> holdList(bool hold) {
+    _listHeld = hold;
+    return syncBlock();
+  }
+
+  /// The open chat is one both sides block (or it closed).
+  static Future<void> holdBlock(bool hold) {
+    _chatHeld = hold;
+    return syncBlock();
+  }
+
+  /// Tell the platform again: a rebuilt window starts blocked (where [canBlockCapture]).
+  static Future<void> syncBlock() async {
     if (!canBlockCapture) return;
     try {
-      await _channel.invokeMethod<void>('holdBlock', hold);
+      await _channel.invokeMethod<void>('holdBlock', _listHeld || _chatHeld);
     } catch (_) {}
   }
 
@@ -153,8 +169,9 @@ class ScreenshotDetector {
   }
 }
 
-/// How far "Block screenshots" reaches on a platform. Each native side holds the setting itself, so
-/// it applies before any Dart runs: `MainActivity.kt`, `windows/runner/flutter_window.cpp`,
+/// How far "Block screenshots" reaches on a platform. Each native side holds the setting; what is
+/// blocked at any moment is decided above (`holdList`, `holdBlock`), and starts blocked:
+/// `MainActivity.kt`, `windows/runner/flutter_window.cpp`,
 /// `macos/Runner/MainFlutterWindow.swift`, `ios/Runner/AppDelegate.swift`.
 enum CaptureBlock {
   /// Nothing can be blocked (Linux: neither X11 nor Wayland lets a window opt out of capture).

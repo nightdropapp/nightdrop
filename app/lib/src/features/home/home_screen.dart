@@ -22,6 +22,58 @@ import '../pairing/pairing_screen.dart';
 import '../relays/my_relays_screen.dart';
 
 /// The conversation list. Empty until the user pairs with someone.
+/// Tells [_ListBlock] when a page covers the chat list. Pages only: a menu or dialog over the
+/// list leaves the list on screen.
+final listRouteObserver = RouteObserver<PageRoute<dynamic>>();
+
+/// Blocks captures for as long as the chat list is the page on top.
+class _ListBlock extends StatefulWidget {
+  const _ListBlock({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_ListBlock> createState() => _ListBlockState();
+}
+
+class _ListBlockState extends State<_ListBlock> with RouteAware, WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    ScreenshotDetector.holdList(true);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route is PageRoute) listRouteObserver.subscribe(this, route);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) ScreenshotDetector.syncBlock();
+  }
+
+  @override
+  void didPushNext() => ScreenshotDetector.holdList(false);
+
+  @override
+  void didPopNext() => ScreenshotDetector.holdList(true);
+
+  @override
+  void dispose() {
+    listRouteObserver.unsubscribe(this);
+    WidgetsBinding.instance.removeObserver(this);
+    ScreenshotDetector.holdList(false);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
 
@@ -29,7 +81,7 @@ class HomeScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final core = NightdropScope.of(context);
     final l10n = AppLocalizations.of(context)!;
-    return Scaffold(
+    return _ListBlock(child: Scaffold(
       appBar: AppBar(
         title: Text(l10n.chats),
         actions: [
@@ -200,7 +252,7 @@ class HomeScreen extends StatelessWidget {
           ),
         ],
       ),
-    );
+    ));
   }
 }
 

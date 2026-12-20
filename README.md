@@ -103,10 +103,13 @@ clippy` and `flutter analyze` clean; `MAINTENANCE.md` §3 is the loop). The curr
   default** for new identities that use a relay (0.2; earlier installs keep their setting), and
   can be turned off in the menu; measured at ~78 mAh a night
   ([`docs/design/cover-traffic.md`](docs/design/cover-traffic.md) §6).
-- **Post-quantum pairing** (`core/pqkem`): **ML-KEM-768 (FIPS 203)** mixed into the short-code
-  rendezvous seal, so a *harvest-now-decrypt-later* adversary must break **both** SPAKE2 and
-  ML-KEM. Scoped deliberately: it protects the **rendezvous payload**, a true hybrid that never
-  weakens the classical guarantee. The QR path never crosses the network, so it is not wrapped.
+- **Post-quantum sessions** (`core/crypto`, `core/pqkem`): every invite carries a one-time
+  **ML-KEM-768 (FIPS 203)** key, and each chat's root key is derived from Olm's X25519 handshake
+  **and** an ML-KEM secret, so a *harvest-now-decrypt-later* adversary must break **both**. Every
+  later ratchet key descends from that root. The short-code rendezvous seal is hybrid the same way
+  (SPAKE2 + ML-KEM). A true hybrid never weakens the classical guarantee. Still classical: the
+  update/relay-list signatures and Tor itself
+  ([`docs/design/post-quantum.md`](docs/design/post-quantum.md) §5).
 - **Screenshots and screen recording** (0.2): **blocked by default** on Android, and on Windows,
   where the window is left out of screenshots, screen sharing and streams. A contact who
   blocks them has them blocked in their chat on your phone too, and the chat says so; you can

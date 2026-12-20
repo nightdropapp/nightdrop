@@ -484,6 +484,35 @@ pub struct PersistedState {
     /// key would be a different one. `#[serde(default)]` for older files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relay_keys: Vec<PersistedRelayKey>,
+    /// The ML-KEM seed behind each published one-time key (`identity::LocalIdentity`), so an
+    /// invite made before a restart still opens a hybrid post-quantum session after it. Secret, like
+    /// the account pickle beside it. `#[serde(default)]` for older files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pq_prekeys: Vec<PersistedPqPrekey>,
+}
+
+/// One one-time key's ML-KEM seed (see [`PersistedState::pq_prekeys`]).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PersistedPqPrekey {
+    /// The Olm one-time key it is paired with (base64, as in a bundle).
+    pub one_time_key: String,
+    /// Base64 of the 64-byte FIPS 203 seed.
+    pub seed: String,
+}
+
+/// The seed is a private key: never printed, and wiped with the value.
+impl std::fmt::Debug for PersistedPqPrekey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PersistedPqPrekey")
+            .field("one_time_key", &self.one_time_key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for PersistedPqPrekey {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.seed);
+    }
 }
 
 /// One PRIVATE relay access key (see [`PersistedState::relay_keys`]). Sealed with everything else,
@@ -596,9 +625,18 @@ pub fn load_from_file(path: &str, key: &StoreKey) -> Result<PersistedState> {
 
 /// Derive a [`StoreKey`] from a password + salt with Argon2id (for encrypted backups, §7).
 pub fn derive_key(password: &str, salt: &[u8]) -> Result<StoreKey> {
+    argon2_key(&argon2::Argon2::default(), password, salt)
+}
+
+/// Run `argon` into a 32-byte key in working memory that is wiped afterwards. Argon2's own
+/// `hash_password_into` frees its megabytes of password-derived blocks without clearing them, and
+/// whoever reads them can finish the hash. Same output as `hash_password_into`.
+pub(crate) fn argon2_key(argon: &argon2::Argon2, password: &str, salt: &[u8]) -> Result<StoreKey> {
+    let mut blocks =
+        zeroize::Zeroizing::new(vec![argon2::Block::default(); argon.params().block_count()]);
     let mut key = [0u8; 32];
-    argon2::Argon2::default()
-        .hash_password_into(password.as_bytes(), salt, &mut key)
+    argon
+        .hash_password_into_with_memory(password.as_bytes(), salt, &mut key, blocks.as_mut_slice())
         .map_err(|e| anyhow::anyhow!("key derivation failed: {e}"))?;
     Ok(key)
 }
@@ -622,6 +660,17 @@ pub fn random_password() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pins the backup key derivation to what 0.2.3 derived (computed from `main` before the
+    /// working memory was made to wipe itself): a change here would strand every existing backup.
+    #[test]
+    fn derive_key_is_unchanged() {
+        let k = derive_key("correct horse", b"sixteen byte salt").unwrap();
+        assert_eq!(
+            k.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "5977d45e12f6e297b573434bf36e88fae86d7ae8eaf75834250a5d598a0255ef"
+        );
+    }
 
     #[test]
     fn seal_open_round_trips() {
@@ -667,6 +716,7 @@ mod tests {
             pending_invites: Vec::new(),
             poll_seed: None,
             relay_keys: Vec::new(),
+            pq_prekeys: Vec::new(),
         };
 
         // A stale temp from a previously-crashed write must not break the next save.

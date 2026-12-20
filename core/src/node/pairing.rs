@@ -123,6 +123,202 @@ impl Node {
         )
     }
 
+    /// Tell the user this chat's session started classical: the other app is too old for the
+    /// hybrid post-quantum start ([`CLASSICAL_PAIRING_NOTICE`]).
+    pub(super) fn note_classical_pairing(&mut self, contact_id: &str) {
+        if let Some(chat) = self.chats.get_mut(contact_id) {
+            chat.history.push(ChatMessage::system_tagged(
+                CLASSICAL_PAIRING_NOTICE.to_string(),
+                "classical_pairing",
+            ));
+        }
+    }
+
+    /// Joiner, for a QR invite that carries only the hash of the inviter's ML-KEM key (`pqh=`,
+    /// `docs/design/post-quantum.md` §4.3): the [`Frame::PqKeyRequest`] that asks for the key, sent
+    /// (and repeated) with [`send_pq_key_request`](Self::send_pq_key_request). Installs the invite's
+    /// pass for their onion and authorizes them on ours with a reply pass, as the `Hello` does, so
+    /// both legs get through an onion that admits only contacts. The answer is kept for
+    /// [`take_pq_key`](Self::take_pq_key); nothing else changes until the join itself.
+    pub(crate) fn pq_key_request(
+        &mut self,
+        peer_address: &str,
+        bundle: &PreKeyBundle,
+        pass: Option<&[u8; 32]>,
+        hash: &str,
+    ) -> Frame {
+        if let Some(pass) = pass {
+            self.install_invite_key(peer_address, pass, Some(&bundle.identity_key));
+        }
+        let reply_pass = self
+            .transport
+            .mint_pass()
+            .and_then(Result::ok)
+            .filter(|(public, _)| self.authorize_reply_pass(&bundle.identity_key, public));
+        self.pq_fetches.insert(
+            bundle.one_time_key.clone(),
+            super::PqFetch {
+                hash: hash.to_string(),
+                address: peer_address.to_string(),
+                key: None,
+                mismatched: false,
+            },
+        );
+        Frame::PqKeyRequest {
+            from: self.identity_key(),
+            address: self.address(),
+            otk: bundle.one_time_key.clone(),
+            pass: reply_pass.map(|(_, secret)| super::encode_secret(&secret)),
+        }
+    }
+
+    /// Send a [`pq_key_request`](Self::pq_key_request) frame directly to the inviter, for the
+    /// calling API thread to run ([`OutboundDone::Caller`]). Over a fresh connection: nothing
+    /// confirms it, and written into a kept-open one that had died it vanished, as did every
+    /// repeat (S10, 2026-12-06).
+    pub(crate) fn send_pq_key_request(
+        &mut self,
+        peer_address: &str,
+        inviter_ik: &str,
+        request: &Frame,
+    ) -> Result<()> {
+        self.deliver_with(
+            peer_address,
+            inviter_ik,
+            request,
+            true,
+            OutboundDone::Caller(None),
+        )
+    }
+
+    /// The ML-KEM key the inviter sent for `one_time_key`, once it has arrived. `None` while still
+    /// waiting. The request stays open until [`finish_qr_join`](Self::finish_qr_join) or
+    /// [`cancel_pq_key_request`](Self::cancel_pq_key_request), so a second scan of the same code
+    /// sees a join under way the whole time.
+    pub(crate) fn take_pq_key(&self, one_time_key: &str) -> Option<String> {
+        self.pq_fetches.get(one_time_key)?.key.clone()
+    }
+
+    /// Whether an answer arrived that did not match the invite's hash.
+    pub(crate) fn pq_key_mismatched(&self, one_time_key: &str) -> bool {
+        self.pq_fetches
+            .get(one_time_key)
+            .is_some_and(|f| f.mismatched)
+    }
+
+    /// Whether a join of the QR invite behind `one_time_key` is still fetching or using its key.
+    pub(crate) fn pq_fetch_pending(&self, one_time_key: &str) -> bool {
+        self.pq_fetches.contains_key(one_time_key)
+    }
+
+    /// The chat a QR invite already joined, if any.
+    pub(crate) fn qr_joined(&self, one_time_key: &str) -> Option<&String> {
+        self.qr_joins.get(one_time_key)
+    }
+
+    /// A QR join is done: its request is closed, and a later scan of the code returns `contact_id`.
+    pub(crate) fn finish_qr_join(&mut self, one_time_key: &str, contact_id: &str) {
+        self.pq_fetches.remove(one_time_key);
+        self.qr_joins
+            .insert(one_time_key.to_string(), contact_id.to_string());
+    }
+
+    /// Stop waiting for the key behind `one_time_key`: a late answer is then ignored.
+    pub(crate) fn cancel_pq_key_request(&mut self, one_time_key: &str) {
+        let Some(fetch) = self.pq_fetches.remove(one_time_key) else {
+            return;
+        };
+        // The invite's pass may have displaced our saved key for that onion: put it back.
+        for chat in self.chats.values().filter(|c| !c.closed) {
+            if let (true, Some(key)) = (chat.peer_address == fetch.address, chat.client_key) {
+                let _ = self.transport.insert_client_key(&fetch.address, &key);
+            }
+        }
+    }
+
+    /// Inviter: answer a [`Frame::PqKeyRequest`] with the ML-KEM key paired with `otk`, if that
+    /// one-time key is still unspent, at most [`PQ_KEY_ANSWERS`] times. The key is public, but the
+    /// answer is a dial to wherever the request says, so only a holder of a live invite gets one.
+    pub(super) fn answer_pq_key_request(
+        &mut self,
+        from: &str,
+        address: &str,
+        otk: &str,
+        pass: Option<&str>,
+    ) {
+        if !super::limits::sane_id(from) || !super::limits::sane_address(address) {
+            return;
+        }
+        let Some(seed) = self.identity.pq_seed(otk) else {
+            crate::diag!("pair: post-quantum key request for an unknown or used invite — ignored");
+            return;
+        };
+        let pq = crate::pqkem::public_from_seed(seed);
+        let answered = self.pq_answers.entry(otk.to_string()).or_insert(0);
+        if *answered >= PQ_KEY_ANSWERS {
+            crate::diag!("pair: post-quantum key request over the limit for this invite — ignored");
+            return;
+        }
+        *answered += 1;
+        if let Some(secret) = pass.and_then(super::decode_secret) {
+            // Unverified: `from` and `address` are whatever the sender wrote.
+            self.install_invite_key(address, &secret, None);
+        }
+        crate::diag!("pair: sending our post-quantum key to a joiner");
+        let frame = Frame::PqKey {
+            otk: otk.to_string(),
+            pq,
+        };
+        // Fresh, as the request is: nothing confirms the answer either.
+        if let Err(e) = self.deliver_with(address, from, &frame, true, OutboundDone::Nothing) {
+            crate::diag!("pair: post-quantum key not sent: {e:#}");
+        }
+    }
+
+    /// Joiner: keep the key a [`Frame::PqKey`] carries, if we asked for it and are still waiting.
+    /// Checked against the invite's hash by the caller ([`crate::pqkem::key_hash`]).
+    pub(super) fn receive_pq_key(&mut self, otk: &str, pq: String) {
+        if pq.len() > PQ_KEY_MAX_CHARS {
+            return;
+        }
+        if let Some(fetch) = self.pq_fetches.get_mut(otk).filter(|f| f.key.is_none()) {
+            // Anyone holding the one-time key can send one; only the invite's key counts.
+            if crate::pqkem::key_hash(&pq).as_deref() == Some(fetch.hash.as_str()) {
+                fetch.key = Some(pq);
+            } else {
+                fetch.mismatched = true;
+            }
+        }
+    }
+
+    /// Install a key an invite or a key request supplied, unless it would displace the one we use
+    /// for an open contact's onion (or a private relay). `contact` is the identity being paired
+    /// with when the user chose it: re-pairing that same contact may replace its key.
+    fn install_invite_key(&self, onion: &str, secret: &[u8; 32], contact: Option<&str>) {
+        let in_use = self.chats.iter().any(|(id, c)| {
+            !c.closed
+                && c.peer_address == onion
+                && c.client_key.is_some()
+                && contact != Some(id.as_str())
+        }) || self.relay_keys.iter().any(|(relay, ..)| relay == onion);
+        if in_use {
+            crate::diag!("pair: kept our own key for an onion we already use");
+            return;
+        }
+        if let Err(e) = self.transport.insert_client_key(onion, secret) {
+            crate::diag!("pair: could not install a pairing pass: {e:#}");
+        }
+    }
+
+    /// Admit a reply pass onto our onion, beside (not over) the key an open contact already has.
+    fn authorize_reply_pass(&self, contact_id: &str, public: &str) -> bool {
+        let slot = match self.chats.get(contact_id) {
+            Some(chat) if !chat.closed => crate::transport::client_auth::reply_slot(contact_id),
+            _ => contact_id.to_string(),
+        };
+        self.transport.authorize_client(&slot, public).is_ok()
+    }
+
     /// Join from an invite: open the session and send the `Hello`, using whatever else the invite
     /// carried (`optional-relay.md` §3 and §5).
     ///
@@ -145,28 +341,24 @@ impl Node {
         } = invite;
         // Before anything reaches the network: at the cap, nothing is sent.
         self.check_contact_cap(&bundle.identity_key)?;
-        let mut session = crypto::open_outbound(&self.identity, bundle)?;
+        let crypto::SessionStart { mut session, pq } =
+            crypto::open_outbound(&self.identity, bundle)?;
+        let hybrid = pq.is_some();
         let mine = self.my_relay_set();
         if let Some(pass) = &pass {
-            if let Err(e) = self.transport.insert_client_key(peer_address, pass) {
-                crate::diag!("pair: could not install the invite's pass: {e:#}");
-            }
+            self.install_invite_key(peer_address, pass, Some(&bundle.identity_key));
         }
         let own_key = self.transport.mint_pass().and_then(Result::ok);
         let own_key_minted = own_key.as_ref().map(|_| ());
         // No pass: our own key is what we present, from now on.
         if let (None, Some((_, secret))) = (&pass, &own_key) {
-            let _ = self.transport.insert_client_key(peer_address, secret);
+            self.install_invite_key(peer_address, secret, Some(&bundle.identity_key));
         }
         let reply_pass = self
             .transport
             .mint_pass()
             .and_then(Result::ok)
-            .filter(|(public, _)| {
-                self.transport
-                    .authorize_client(&bundle.identity_key, public)
-                    .is_ok()
-            });
+            .filter(|(public, _)| self.authorize_reply_pass(&bundle.identity_key, public));
         // The pair's mailbox secret, from the first frame (`mailbox.rs`, `MailboxPair::seeded`).
         let mailbox_seed: [u8; 32] = rand::random();
         #[cfg(not(test))]
@@ -186,6 +378,7 @@ impl Node {
             identity_key: self.identity_key(),
             address: self.address(), // where the peer should reply (we may be unreachable-by-metadata)
             message: WireOlm::from_olm(&hello),
+            pq,
         };
         // Held for delivery, not tried once. The first-contact Hello is the frame pairing depends
         // on, and the joiner's Tor is often minutes old (a fresh install joins right after setup):
@@ -259,6 +452,10 @@ impl Node {
         self.announce_block_to(&contact_id);
         self.announce_burns_to(&contact_id);
         self.announce_version_to(&contact_id);
+        // An invite with no ML-KEM key comes from a build that predates the hybrid start.
+        if !hybrid {
+            self.note_classical_pairing(&contact_id);
+        }
         // The Hello carried the pair's mailbox seed, so there is nothing to agree: `seeded` above.
         Ok(contact_id)
     }
@@ -295,10 +492,8 @@ impl Node {
         // before its first message (`optional-relay.md` §3 rule 3), and so does a pass for our
         // onion, as in a QR (§5).
         let mut payload = format!(
-            "nightdrop://pair?addr={}&ik={}&otk={}&rs={}",
-            self.address(),
-            bundle.identity_key,
-            bundle.one_time_key,
+            "{}&rs={}",
+            crate::api::pair_link(&self.address(), &bundle),
             crate::api::encode_relay_set(&self.my_relay_set())
         );
         if let Some(ck) = self.issue_pass(&bundle.one_time_key) {
@@ -536,6 +731,19 @@ pub(crate) fn service_invites(plan: &InviteServicePlan) -> InviteServiceOutcome 
     }
     outcome
 }
+
+/// Shown in a chat whose session started classical because the other side runs a build that
+/// predates the hybrid start (`docs/design/post-quantum.md` §4.2).
+pub(crate) const CLASSICAL_PAIRING_NOTICE: &str = "⚠️ This chat isn't protected against future \
+     quantum computers, because the other person's Night Drop is an older version. Ask them to \
+     update, then pair again to add that protection.";
+
+/// How many times one invite's ML-KEM key is sent in answer to a [`Frame::PqKeyRequest`]: a joiner
+/// repeats its request while it waits, and nothing more is owed to a copied QR.
+pub(crate) const PQ_KEY_ANSWERS: u8 = 5;
+
+/// The longest [`Frame::PqKey`] key kept: an ML-KEM-768 key is 1,579 base64url characters.
+const PQ_KEY_MAX_CHARS: usize = 1_600;
 
 /// What an invite carries besides the address and bundle (`optional-relay.md` §3 and §5).
 #[derive(Default)]

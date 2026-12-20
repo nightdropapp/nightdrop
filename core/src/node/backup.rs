@@ -166,6 +166,18 @@ impl Node {
             pending_control: self.export_pending_control(),
             pending_invites: self.export_pending_invites(),
             poll_seed: Some(base64_handle(&self.poll_seed)),
+            pq_prekeys: self
+                .identity
+                .pq_prekeys()
+                .iter()
+                .map(|(otk, seed)| crate::storage::PersistedPqPrekey {
+                    one_time_key: otk.clone(),
+                    seed: {
+                        use base64::Engine as _;
+                        base64::engine::general_purpose::STANDARD.encode(seed.as_slice())
+                    },
+                })
+                .collect(),
             relay_keys: self
                 .relay_keys
                 .iter()
@@ -382,7 +394,26 @@ impl Node {
             AccountPickle::from_encrypted(&state.account_pickle, key)
                 .map_err(|e| anyhow::anyhow!("restore account: {e}"))?,
         );
-        let mut node = Self::with_identity(LocalIdentity::from_account(account), transport);
+        let mut identity = LocalIdentity::from_account(account);
+        // A seed that does not decode is dropped: that one invite then pairs only if the joiner
+        // falls back to classical, which a current joiner does not, so it fails as a stale code.
+        identity.restore_pq_prekeys(
+            state
+                .pq_prekeys
+                .iter()
+                .filter_map(|p| {
+                    use base64::Engine as _;
+                    let bytes = zeroize::Zeroizing::new(
+                        base64::engine::general_purpose::STANDARD
+                            .decode(&p.seed)
+                            .ok()?,
+                    );
+                    let seed: [u8; 64] = bytes.as_slice().try_into().ok()?;
+                    Some((p.one_time_key.clone(), zeroize::Zeroizing::new(seed)))
+                })
+                .collect(),
+        );
+        let mut node = Self::with_identity(identity, transport);
         // Backups carry attachments inline; stash them to be written once a media store is set.
         node.pending_media = state.media.clone();
         // Remember the address we last persisted, so startup can detect an onion change (#11).
@@ -471,7 +502,7 @@ impl Node {
             );
         }
         if upgrading {
-            node.resend_after_upgrade();
+            node.resend_unconfirmed(None);
         }
         Ok(node)
     }

@@ -142,6 +142,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    ScreenshotDetector.blockCapture().then((on) {
+      if (mounted) setState(() => _myBlock = on);
+    });
     WidgetsBinding.instance.addObserver(this);
     _scroll.addListener(_trackBottom);
     // Screenshot transparency (#1): while this chat is open, a screenshot is logged here and the
@@ -168,10 +171,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     });
   }
 
-  /// Whether this chat is holding captures blocked for a contact who asked (their "Block
-  /// screenshots"), whatever our own setting. Kept in step with the contact on every build and
-  /// released when the chat closes.
+  /// Whether this chat is holding captures blocked: the contact's "Block screenshots" and ours
+  /// are both on. Kept in step on every build and released when the chat closes.
   bool _holdingBlock = false;
+
+  /// Our own "Block screenshots". Taken as on until the platform answers.
+  bool _myBlock = true;
 
   void _syncPeerBlock(bool wanted) {
     if (wanted == _holdingBlock) return;
@@ -185,7 +190,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && _holdingBlock) {
-      ScreenshotDetector.holdBlock(true);
+      ScreenshotDetector.syncBlock();
     }
   }
 
@@ -834,7 +839,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       listenable: core,
       builder: (context, _) {
         final contact = _contact(core);
-        _syncPeerBlock(contact?.peerBlocksCapture == true && contact?.captureOverride != true);
+        _syncPeerBlock(_myBlock &&
+            contact?.peerBlocksCapture == true &&
+            contact?.captureOverride != true);
+        // Ours is off (where it could have blocked): theirs alone blocks nothing here.
+        final theirsOnly = !_myBlock && ScreenshotDetector.canBlockCapture;
         if (contact == null) {
           // The chat was deleted while open — leave the screen on the next frame.
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -963,7 +972,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   _menuItem('backup', Icons.save_alt, l10n.backUpThisChat),
                   // Their block is a request; overriding it here is the user's right (keeping
                   // evidence of abuse), and the contact is told.
-                  if (contact.peerBlocksCapture == true && ScreenshotDetector.canBlockCapture)
+                  if (contact.peerBlocksCapture == true &&
+                      _myBlock &&
+                      ScreenshotDetector.canBlockCapture)
                     _menuItem(
                         'capture',
                         contact.captureOverride
@@ -1015,14 +1026,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   icon: contact.captureOverride
                       ? Icons.lock_open_outlined
                       : Icons.screenshot_monitor_outlined,
-                  summary: contact.captureOverride && ScreenshotDetector.canBlockCapture
+                  summary: theirsOnly
+                      ? l10n.peerBlocksCaptureOffSummary
+                      : contact.captureOverride && ScreenshotDetector.canBlockCapture
                       ? l10n.captureOverrideSummary
                       : switch (ScreenshotDetector.blockKind) {
                           CaptureBlock.full => l10n.peerBlocksCaptureSummary,
                           CaptureBlock.recordingOnly => l10n.peerBlocksCaptureRecordingSummary,
                           _ => l10n.peerBlocksCaptureUnenforcedSummary,
                         },
-                  detail: contact.captureOverride && ScreenshotDetector.canBlockCapture
+                  detail: theirsOnly
+                      ? l10n.peerBlocksCaptureOffBanner
+                      : contact.captureOverride && ScreenshotDetector.canBlockCapture
                       ? l10n.captureOverrideBanner
                       : switch (ScreenshotDetector.blockKind) {
                           CaptureBlock.full => l10n.peerBlocksCaptureBanner,

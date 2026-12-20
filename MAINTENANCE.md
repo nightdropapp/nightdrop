@@ -672,8 +672,8 @@ Traps, each of which has happened:
   signer, so `adb install -r` keeps identity and chats; a debug APK forces an uninstall first, which
   **destroys the identity**. Check with `apksigner verify --print-certs` before installing.
   Downgrading versionCode also forces an uninstall. Use a separate app id (§7) for experiments.
-- **Wireless adb**: the port rotates whenever wireless debugging is toggled (the test phone's IP is
-  a static DHCP lease, in `MAINTENANCE.local.md`) — discover it with `adb mdns services | grep
+- **Wireless adb**: the port rotates whenever wireless debugging is toggled, and none of the test
+  phones' IPs is reliably fixed (last-seen addresses in `MAINTENANCE.local.md`) — discover it with `adb mdns services | grep
   _adb-tls-connect`, never trust a remembered address. If connect fails while mDNS still
   advertises, the host is unpaired: open *Wireless debugging → Pair device with pairing code* on
   the phone, then `adb pair <ip>:<pairing port, from adb mdns services> <6-digit code>` and
@@ -701,7 +701,7 @@ Traps, each of which has happened:
   the received bytes: metadata stripping, size limits, burn clean-up, relay store-and-forward
   (stop it, send, start it). `cargo run -p nightdrop --features tor --example inspector -- <dir>
   <relay.onion>`; keep `<dir>` outside /tmp if the identity should outlive a reboot.
-- **The test phones** are a Galaxy S25 and a Wi-Fi-only Galaxy S23, both on wireless adb (serials and
+- **The test phones** are a Galaxy S25, a Wi-Fi-only Galaxy S23 and a Galaxy S10 (Android 12), all on wireless adb (serials and
   addresses: `MAINTENANCE.local.md`).
 - **AppImage window icon**: GTK resolves it by theme name, so the AppDir ships
   `usr/share/icons/hicolor/*/apps/app.nightdrop.png` and `AppRun` prepends `$HERE/usr/share` to

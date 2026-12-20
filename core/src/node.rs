@@ -953,6 +953,16 @@ pub struct Node {
     /// The most recently minted invite code (short code), remembered so the approval
     /// signal we send back to a joiner can echo the code they used (§5).
     last_invite_code: Option<String>,
+    /// Joiner side of a QR join whose invite carries only `pqh=`: the one-time keys we asked the
+    /// inviter about ([`Frame::PqKeyRequest`]), each with the ML-KEM key once its
+    /// [`Frame::PqKey`] lands. The API call waiting on it removes the entry. Memory only.
+    pq_fetches: HashMap<String, PqFetch>,
+    /// Joiner: the chat each QR invite (by one-time key) joined, so scanning that code again
+    /// returns the chat instead of starting another join ([`pairing`]). Memory only.
+    qr_joins: HashMap<String, String>,
+    /// Inviter side: how many key requests each one-time key has answered, so whoever holds a QR
+    /// cannot make this device dial out without end ([`pairing::PQ_KEY_ANSWERS`]). Memory only.
+    pq_answers: HashMap<String, u8>,
     /// What we last told peers about whether this device can report screenshots (#1). `None` until
     /// the UI says; only a change is announced, so a restart does not re-broadcast to every chat.
     captures_visible: Option<bool>,
@@ -1653,6 +1663,17 @@ pub(crate) struct AwaitingReceipt {
     since: u64,
 }
 
+/// A QR join waiting for the inviter's ML-KEM key.
+struct PqFetch {
+    /// The invite's hash of the key.
+    hash: String,
+    /// The inviter's onion.
+    address: String,
+    key: Option<String>,
+    /// An answer arrived that did not match `hash`.
+    mismatched: bool,
+}
+
 /// One frame in the held queue ([`Node::held`]).
 pub(crate) struct HeldSend {
     contact_id: String,
@@ -1769,6 +1790,9 @@ impl Node {
             chats: HashMap::new(),
             require_authorization: false,
             last_invite_code: None,
+            pq_fetches: HashMap::new(),
+            qr_joins: HashMap::new(),
+            pq_answers: HashMap::new(),
             captures_visible: None,
             capture_block: None,
             capture_block_seq: 0,
@@ -2602,7 +2626,9 @@ impl Node {
         // **version**: it is how a contact who has in fact updated learns that we have too, so it
         // always goes out (an app that really is on 0.1 discards it, harmlessly).
         let version = matches!(done, OutboundDone::Announced(Announce::Version, _));
-        if !version && self.peer_outdated(recipient_ik) {
+        // The post-quantum key exchange too: it is a new pairing from an app that has updated.
+        let pairing = matches!(frame, Frame::PqKeyRequest { .. } | Frame::PqKey { .. });
+        if !version && !pairing && self.peer_outdated(recipient_ik) {
             match done {
                 OutboundDone::Announced(kind, id) => self.apply_announced(kind, &id, false),
                 OutboundDone::Nothing | OutboundDone::Caller(_) => {
@@ -4249,6 +4275,8 @@ mod tests_outbox;
 mod tests_outdated;
 #[cfg(test)]
 mod tests_pass;
+#[cfg(test)]
+mod tests_pq;
 #[cfg(test)]
 mod tests_relay_list;
 #[cfg(test)]

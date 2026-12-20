@@ -25,6 +25,11 @@ subprojects {
         val androidExt = project.extensions.findByName("android")
         if (androidExt is com.android.build.gradle.BaseExtension) {
             androidExt.compileSdkVersion(36)
+            // Plugins' C/C++ (flutter_zxing) compiles from ~/.pub-cache, and a debug build keeps
+            // assert()'s __FILE__: map the builder's home out (install-android-app.sh checks).
+            val map = "-ffile-prefix-map=${System.getProperty("user.home")}=/home"
+            androidExt.defaultConfig.externalNativeBuild.cmake.cFlags(map)
+            androidExt.defaultConfig.externalNativeBuild.cmake.cppFlags(map)
         }
     }
 }

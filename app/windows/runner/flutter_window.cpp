@@ -293,7 +293,7 @@ void FlutterWindow::SetBlockCapture(bool on) {
 
 void FlutterWindow::ApplyCaptureBlock() {
   HWND hwnd = GetHandle();
-  if (BlockCapture() || held_by_chat_) {
+  if (held_by_chat_) {
     // Before Windows 10 2004 the exclusion is refused; the window then shows black instead.
     if (!::SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) {
       ::SetWindowDisplayAffinity(hwnd, WDA_MONITOR);

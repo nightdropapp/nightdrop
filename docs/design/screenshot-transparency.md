@@ -32,6 +32,12 @@ cannot block, such as Linux; see "Other platforms" below). The arguments above s
 a photo of the screen gets past any block, so the notice is what a contact relies on when the
 sender allowed captures.
 
+**Changed 2026-12-20 — what is blocked** (the maintainer's decision): the chat list, always; a chat,
+only when **both** sides have Block screenshots on. Nothing else: invite, settings, backup and other
+pages can be captured. The app decides and tells the platform (`holdList` / `holdBlock` in
+`screenshot_detector.dart`); a window starts blocked until it does. Where the paragraphs around this
+one say a side's own setting blocks everything, or a contact's block alone applies, this replaces it.
+
 **Also 2026-10-18 — a contact's block applies in their chat.** "Block screenshots" used to protect
 only the person who turned it on from capturing their own screen, which read as protecting the
 conversation. Now each app tells its contacts whether it blocks (a capture-block marker on

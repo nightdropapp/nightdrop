@@ -17,6 +17,7 @@ impl Node {
                 identity_key,
                 address,
                 message,
+                pq,
             } => {
                 crate::diag!("pair: inbound Hello — a peer is requesting a chat");
                 let olm = message.to_olm()?;
@@ -26,7 +27,8 @@ impl Node {
                     vodozemac::olm::OlmMessage::PreKey(m) => Some(m.one_time_key().to_base64()),
                     vodozemac::olm::OlmMessage::Normal(_) => None,
                 };
-                let accepted = crypto::accept_inbound(&mut self.identity, &identity_key, &olm)?;
+                let accepted =
+                    crypto::accept_inbound(&mut self.identity, &identity_key, &olm, pq.as_deref())?;
                 // A pass is single-use (`optional-relay.md` §5): this Hello used it.
                 if let Some(otk) = &otk {
                     self.spend_pass(otk);
@@ -118,6 +120,8 @@ impl Node {
                             &contact_id,
                             &Frame::Approved { from, code },
                         );
+                        // What they had not received is sealed for the old session.
+                        self.resend_unconfirmed(Some(&contact_id));
                     }
                 } else {
                     // Which branch this took is the whole authorization story, so say it out loud:
@@ -145,6 +149,10 @@ impl Node {
                     chat.pass_pending = reply_pass;
                     chat.mailbox = mailbox;
                     self.chats.insert(contact_id.clone(), chat);
+                }
+                // A Hello with no ML-KEM ciphertext: the joiner's build predates the hybrid start.
+                if pq.is_none() {
+                    self.note_classical_pairing(&contact_id);
                 }
                 // Re-pair warning (§1.2): a known contact just re-established the chat with a new
                 // session, so the safety number must be re-checked (louder if they were verified).
@@ -545,6 +553,9 @@ impl Node {
                         self.announce_block_to(&from);
                         self.announce_burns_to(&from);
                         self.announce_version_to(&from);
+                        // After a re-pair they can only read what is sealed for the new session,
+                        // and only now is it certain that they hold it.
+                        self.resend_unconfirmed(Some(&from));
                     }
                     return Ok(Some((from, String::new())));
                 }
@@ -1198,6 +1209,19 @@ impl Node {
             // exists (see `run_join_handshake`/`service_invites`), so a `Pake` frame on
             // the peer transport is unexpected — reserved for a future in-band re-key.
             Frame::Pake { .. } => Ok(None),
+            Frame::PqKeyRequest {
+                from,
+                address,
+                otk,
+                pass,
+            } => {
+                self.answer_pq_key_request(&from, &address, &otk, pass.as_deref());
+                Ok(None)
+            }
+            Frame::PqKey { otk, pq } => {
+                self.receive_pq_key(&otk, pq);
+                Ok(None)
+            }
         }
     }
 }

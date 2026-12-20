@@ -482,17 +482,19 @@ impl Node {
         affected
     }
 
-    /// First load of a 0.1.x state (an upgrade to 0.2): hold again every text message of ours that
-    /// no receipt confirmed. Between two releases that cannot talk, anything sent after one side
-    /// updated never arrived, and its retry was in memory and its relay copy unreadable to the
-    /// other version. Re-sealed under the same id, so a copy that did arrive after all is dropped
-    /// as a duplicate (and receipted) by the peer. Burn messages are not resent, for the reason
-    /// in [`sweep_unconfirmed`](Self::sweep_unconfirmed). Returns how many were held.
-    pub(crate) fn resend_after_upgrade(&mut self) -> usize {
+    /// Hold again every text message of ours that no receipt confirmed, sealed with the chat's
+    /// current session and under the same id, so a copy that did arrive is dropped as a duplicate
+    /// (and receipted) by the peer. For when the copies already made can no longer be read: after
+    /// an upgrade from 0.1.x (`only` = `None`, every chat), and after a chat is paired again.
+    /// Burn messages are not resent, for the reason in
+    /// [`sweep_unconfirmed`](Self::sweep_unconfirmed). Returns how many were held.
+    // shortcut: text only. Media and files have no receipt to tell whether they arrived, so a
+    // held one is still lost across a re-pair; resend them once they are receipted.
+    pub(crate) fn resend_unconfirmed(&mut self, only: Option<&str>) -> usize {
         let from = self.identity_key();
         let mut resend: Vec<(String, String, Vec<u8>)> = Vec::new();
         for (contact_id, chat) in self.chats.iter_mut() {
-            if !chat.authorized || chat.closed {
+            if only.is_some_and(|c| c != contact_id) || !chat.authorized || chat.closed {
                 continue;
             }
             let texts: Vec<(String, String)> = chat
@@ -504,7 +506,10 @@ impl Node {
                         && m.kind == "text"
                         && m.burn_secs == 0
                         && !m.msg_id.is_empty()
-                        && (m.delivery == "sent" || m.delivery == "queued")
+                        && matches!(
+                            m.delivery.as_str(),
+                            "sent" | "queued" | "waiting" | "update"
+                        )
                 })
                 .map(|m| (m.msg_id.clone(), m.text.clone()))
                 .collect();
@@ -520,12 +525,18 @@ impl Node {
                 resend.push((contact_id.clone(), id, wire::encode(&frame)));
             }
         }
+        // The copy held from before would go out first, and cannot be read.
+        self.held.retain(|h| {
+            !resend
+                .iter()
+                .any(|(c, id, _)| *c == h.contact_id && *id == h.msg_id)
+        });
         let n = resend.len();
         for (contact_id, id, bytes) in resend {
             self.hold_message(&contact_id, &id, bytes);
         }
         if n > 0 {
-            crate::diag!("upgrade: holding {n} unconfirmed message(s) to send again in 0.2");
+            crate::diag!("resend: holding {n} unconfirmed message(s) to send again");
         }
         n
     }

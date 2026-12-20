@@ -40,6 +40,7 @@ class NightdropApp extends StatelessWidget {
         theme: nightdropTheme(),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
+        navigatorObservers: [listRouteObserver],
         home: const _Root(),
       ),
     );
