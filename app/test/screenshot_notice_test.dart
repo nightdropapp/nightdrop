@@ -7,6 +7,7 @@ import 'package:night_drop/src/core/models.dart';
 import 'package:night_drop/src/core/mock_nightdrop_core.dart';
 import 'package:night_drop/src/core/screenshot_detector.dart';
 import 'package:night_drop/src/features/chat/chat_screen.dart';
+import 'package:night_drop/src/features/home/home_screen.dart';
 
 /// Records what the platform screenshot callback caused, so the wiring can be asserted without a
 /// real device.
@@ -197,6 +198,73 @@ void main() {
     expect(holds, [true, false], reason: 'the user chose to allow it here');
     expect(find.text(l10n.captureOverrideSummary), findsOneWidget);
 
+    ScreenshotDetector.canBlockForTest = null;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('app.nightdrop/screenshots'), null);
+  });
+
+  // Both sides have to block: theirs alone holds nothing while ours is off.
+  testWidgets('with our own blocking off, a blocking contact holds nothing', (tester) async {
+    final holds = <bool>[];
+    ScreenshotDetector.canBlockForTest = true;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('app.nightdrop/screenshots'), (call) async {
+      if (call.method == 'holdBlock') holds.add(call.arguments as bool);
+      if (call.method == 'getBlockCapture') return false;
+      return null;
+    });
+    final (core, _) = await pumpChat(tester);
+    await tester.pump();
+    final l10n = await AppLocalizations.delegate.load(const Locale('en'));
+    core.contacts.first.peerBlocksCapture = true;
+    core.notifyListeners();
+    await tester.pump();
+    expect(holds, isEmpty);
+    expect(find.text(l10n.peerBlocksCaptureOffSummary), findsOneWidget);
+    expect(find.text(l10n.peerBlocksCaptureSummary), findsNothing);
+
+    ScreenshotDetector.canBlockForTest = null;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('app.nightdrop/screenshots'), null);
+  });
+
+  testWidgets('the chat list is blocked while it is the page on top', (tester) async {
+    final holds = <bool>[];
+    ScreenshotDetector.canBlockForTest = true;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('app.nightdrop/screenshots'), (call) async {
+      if (call.method == 'holdBlock') holds.add(call.arguments as bool);
+      return null;
+    });
+    final nav = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(NightdropScope(
+      core: MockNightdropCore(),
+      child: MaterialApp(
+        navigatorKey: nav,
+        navigatorObservers: [listRouteObserver],
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: const HomeScreen(),
+      ),
+    ));
+    await tester.pump();
+    expect(holds.last, isTrue);
+
+    showDialog<void>(context: nav.currentContext!, builder: (_) => const AlertDialog());
+    await tester.pump(const Duration(seconds: 1));
+    expect(holds.last, isTrue, reason: 'a dialog leaves the list on screen');
+    nav.currentState!.pop();
+    await tester.pump(const Duration(seconds: 1));
+
+    nav.currentState!.push(MaterialPageRoute<void>(builder: (_) => const Scaffold()));
+    await tester.pump(const Duration(seconds: 1));
+    expect(holds.last, isFalse, reason: 'another page covers the list');
+
+    nav.currentState!.pop();
+    await tester.pump(const Duration(seconds: 1));
+    expect(holds.last, isTrue);
+
+    await tester.pumpWidget(const SizedBox());
     ScreenshotDetector.canBlockForTest = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(const MethodChannel('app.nightdrop/screenshots'), null);

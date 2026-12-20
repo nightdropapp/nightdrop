@@ -1339,7 +1339,7 @@ abstract class AppLocalizations {
   /// Explains the Block screenshots setting and its limit.
   ///
   /// In en, this message translates to:
-  /// **'When on, nobody can take a screenshot of Night Drop, record its screen or cast it on this phone, including apps you installed. Recent apps never show its contents either way. Your contacts\' Night Drop blocks them too in their chat with you, where their device can.\n\nOn by default. Turn it off to allow screenshots: your contacts are then told when you screenshot a chat or record your screen with it open (Android 15 and later). A photo of the screen gets past any block.'**
+  /// **'When on, a chat is blocked from screenshots, screen recording and casting if your contact has this on too. Your chat list is always blocked, and Recent apps never show Night Drop\'s contents.\n\nOn by default. Turn it off to allow screenshots in your chats: your contacts are then told when you screenshot a chat or record your screen with it open (Android 15 and later). A photo of the screen gets past any block.'**
   String get blockCaptureBody;
 
   /// Chat menu: override the contact's request to block screenshots, on this phone.
@@ -1462,6 +1462,18 @@ abstract class AppLocalizations {
   /// **'This person blocks screenshots, but you allowed them in this chat on this device. They were told, and they are told about each screenshot you take. Block them again from the chat menu.'**
   String get captureOverrideBanner;
 
+  /// No description provided for @peerBlocksCaptureOffSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'They block screenshots; yours is off'**
+  String get peerBlocksCaptureOffSummary;
+
+  /// No description provided for @peerBlocksCaptureOffBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'This person turned on Block screenshots, but yours is off, so this chat is not blocked on this device. They are told about each screenshot this device can detect. Turn yours on to block it on both sides.'**
+  String get peerBlocksCaptureOffBanner;
+
   /// One line: the contact has Block screenshots on, so this app blocks captures in their chat.
   ///
   /// In en, this message translates to:
@@ -1489,19 +1501,19 @@ abstract class AppLocalizations {
   /// The Block screenshots dialog on Windows.
   ///
   /// In en, this message translates to:
-  /// **'When on, Night Drop\'s window is left out of every screenshot, screen recording, screen share and stream on this computer (OBS, Discord, Teams, the Snipping Tool and the like): they show what is behind it instead. You still see it as usual. Your contacts\' Night Drop blocks them too in their chat with you, where their device can.\n\nOn by default. Turn it off to show the window when you share or stream your screen. Windows can\'t tell Night Drop about a capture, so your contacts are not told. A photo of the screen gets past any block.'**
+  /// **'When on, a chat in Night Drop\'s window is left out of every screenshot, screen recording, screen share and stream on this computer (OBS, Discord, Teams, the Snipping Tool and the like): they show what is behind it instead. You still see it as usual. This applies to a chat only when your contact has it on too; your chat list is always left out.\n\nOn by default. Turn it off to show the window when you share or stream your screen. Windows can\'t tell Night Drop about a capture, so your contacts are not told. A photo of the screen gets past any block.'**
   String get blockCaptureBodyWindows;
 
   /// The Block screenshots dialog on macOS.
   ///
   /// In en, this message translates to:
-  /// **'When on, Night Drop asks macOS to leave its window out of screenshots, screen recordings and screen sharing on this Mac. Many capture tools respect that, but recent versions of macOS let some screen recorders and sharing apps capture it anyway, so treat it as a request, not a guarantee. Your contacts\' Night Drop blocks them too in their chat with you, where their device can.\n\nOn by default. Your contacts are not told about captures on a Mac. A photo of the screen gets past any block.'**
+  /// **'When on, Night Drop asks macOS to leave its window out of screenshots, screen recordings and screen sharing on this Mac. Many capture tools respect that, but recent versions of macOS let some screen recorders and sharing apps capture it anyway, so treat it as a request, not a guarantee. This applies to a chat only when your contact has it on too; your chat list is always left out.\n\nOn by default. Your contacts are not told about captures on a Mac. A photo of the screen gets past any block.'**
   String get blockCaptureBodyMac;
 
   /// The Block screenshots dialog on iOS.
   ///
   /// In en, this message translates to:
-  /// **'iOS doesn\'t let apps block screenshots. When this is on, Night Drop hides its contents while the screen is being recorded, mirrored or shared over AirPlay. Screenshots still work, and your contacts are told about each one. The app switcher never shows its contents either way. Your contacts\' Night Drop blocks captures too in their chat with you, where their device can.\n\nOn by default. Turn it off to allow recording: your contacts are then told when you record with a chat open. A photo of the screen gets past any block.'**
+  /// **'iOS doesn\'t let apps block screenshots. When this is on, Night Drop hides its contents while the screen is being recorded, mirrored or shared over AirPlay. Screenshots still work, and your contacts are told about each one. The app switcher never shows its contents either way. This applies to a chat only when your contact has it on too; your chat list is always hidden from recording.\n\nOn by default. Turn it off to allow recording: your contacts are then told when you record with a chat open. A photo of the screen gets past any block.'**
   String get blockCaptureBodyIos;
 
   /// Snackbar after turning Block screenshots on where it cannot block everything (iOS, macOS).
@@ -1531,13 +1543,13 @@ abstract class AppLocalizations {
   /// Snackbar after turning Block screenshots on.
   ///
   /// In en, this message translates to:
-  /// **'Screenshots are blocked.'**
+  /// **'On. Chats are blocked when your contact has this on too.'**
   String get blockCaptureOn;
 
   /// Snackbar after turning Block screenshots off.
   ///
   /// In en, this message translates to:
-  /// **'Screenshots are allowed again.'**
+  /// **'Off. Screenshots of your chats are allowed.'**
   String get blockCaptureOff;
 
   /// Snackbar when sending a media attachment fails.

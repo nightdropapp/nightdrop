@@ -49,7 +49,7 @@ class FlutterWindow : public Win32Window {
   static bool BlockCapture();
   static void SetBlockCapture(bool on);
   // A chat whose contact has "Block screenshots" on is open (Dart's `holdBlock`).
-  bool held_by_chat_ = false;
+  bool held_by_chat_ = true;  // blocked until Dart says otherwise
 
   void ShowFromTray();
   void AddTrayIcon();

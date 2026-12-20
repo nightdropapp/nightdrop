@@ -44,7 +44,7 @@ final class NightDropChannels: NSObject {
   // Shown over the app while it is being recorded and captures are blocked.
   private var captureCover: UIView?
   // A chat whose contact has "Block screenshots" on is open (Dart's `holdBlock`).
-  private var heldByChat = false
+  private var heldByChat = true  // blocked until Dart says otherwise
 
   private init(messenger: FlutterBinaryMessenger) {
     screenshots = FlutterMethodChannel(name: "app.nightdrop/screenshots", binaryMessenger: messenger)
@@ -121,7 +121,7 @@ final class NightDropChannels: NSObject {
 
   private func sendRecording() {
     let captured = UIApplication.shared.applicationState == .active && Self.screenIsCaptured()
-    let blocking = Self.blockCapture() || heldByChat
+    let blocking = heldByChat
     setCaptureCover(captured && blocking)
     // A recording that sees only the cover has nothing to report (Android does the same).
     recording = captured && !blocking
