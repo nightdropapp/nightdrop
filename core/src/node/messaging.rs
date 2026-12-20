@@ -192,7 +192,7 @@ impl Node {
                     }
                 }
                 // Reached neither the peer NOR any relay (e.g. arti's Tor circuits were still cold):
-                // do NOT drop it. Retry the relay from the poller (`flush_pending_relay`).
+                // do NOT drop it. It goes to the held queue (`hold_message` below, retried by `flush_held`).
                 Err(_) if !delivered => needs_relay_retry = true,
                 // Delivered directly, but server storage is on and no relay took the copy: flag it
                 // so the UI can say "not stored server-side" instead of implying a copy exists.

@@ -76,6 +76,7 @@ All but six frames carry an Olm message and act only on a chat whose session dec
 | Value | From | Used for | Bound |
 |---|---|---|---|
 | Request line (relay side) | anyone reaching the relay | parsed | `max_line_bytes`; 512 MiB in flight across streams; 60 s idle / 256 B/s after 120 s; 30 req/s per stream; 16 streams per circuit; 512 streams |
+| Response line (relay side) | relay, to anyone reaching it | written back | same pacing as a request line: cut after 60 s accepting nothing / under 256 B/s after 120 s (`write_paced`), so a client that takes a blob and stops reading frees its stream slot |
 | Post handle | anyone | store key | `valid_handle` (1–128, safe chars) |
 | Post blob | anyone | stored ≤24 h | `max_blob_bytes`; each entry charged blob + handle + 512 B; per-mailbox and total caps; large blobs leave a 128 MiB reserve |
 | Response line (client side) | relay | parsed | `MAX_RESPONSE_LINE_BYTES`, `MAX_TAKE_MANY` |

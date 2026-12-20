@@ -8,7 +8,9 @@ ignore = [
   # Present ONLY transitively (arti-client -> tor-key-forge -> ssh-key-fork-arti -> rsa), pulled
   # because arti's SSH-key keystore format *supports* RSA keys. Night Drop uses ed25519/x25519
   # exclusively and never generates or decrypts an RSA key, so the vulnerable code path is never
-  # reached. No fixed upstream version exists. Re-evaluate if we ever handle RSA material.
+  # reached. rsa 0.10.0 has the fix, but arti (through 0.49) requires rsa ^0.9.10, so it cannot move
+  # yet; GitHub's Dependabot alert #3 is dismissed as not-used for the same reason (2026-12-15).
+  # Drop this, and reopen that alert, once arti allows rsa 0.10. Re-evaluate if we ever handle RSA material.
   "RUSTSEC-2023-0071",
   # RUSTSEC-2025-0141 — bincode is unmaintained (not a vulnerability). It is in Cargo.lock only as an
   # optional dependency of typed-index-collections (via arti) whose feature is off: `cargo tree -i
@@ -38,7 +40,7 @@ ignore = [
   # it is arti's call. Reviewed 2026-11-17 (advisory published that day). Re-check whenever arti is bumped.
   "RUSTSEC-2026-0542",
   # RUSTSEC-2026-0620 — curve25519-dalek wrong scalar multiplication in its AVX-512 backend. 5.x is
-  # fixed (5.1.0 here, via vodozemac 0.12). 4.1.3 remains, through ed25519-dalek 2.2 and spake2 0.4
+  # fixed (5.1.0 here, via arti's ed25519-dalek 3). 4.1.3 remains, through ed25519-dalek 2.2 and spake2 0.4
   # (0.4.0 is spake2's newest release, so it cannot move yet). 4.1.3 selects the AVX-512 backend only
   # when compiled with nightly (`build.rs` sets `cfg(nightly)`; read in its source and in the
   # advisory's version table); every shipped build uses stable 1.96.0 (rust-toolchain.toml, F-Droid
